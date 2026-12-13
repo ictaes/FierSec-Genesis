@@ -13,8 +13,8 @@ ADMIN_USER="${ADMIN_USER:-admin}"
 UPSTREAM_DNS="${UPSTREAM_DNS:-https://dns.quad9.net/dns-query,https://cloudflare-dns.com/dns-query}"
 BOOTSTRAP_DNS="${BOOTSTRAP_DNS:-9.9.9.9,1.1.1.1}"
 # HaGeZi Multi Pro (ads, trackers), Threat Intelligence Feeds (malware,
-# phishing, scams; needs about 2 GB of RAM) and the encrypted DNS bypass list.
-BLOCKLISTS="${BLOCKLISTS:-HaGeZi Pro|https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.txt,HaGeZi Threat Intelligence|https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt,HaGeZi Encrypted DNS|https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/doh.txt}"
+# phishing, scams; Medium version, about 1 GB of RAM) and the encrypted DNS bypass list.
+BLOCKLISTS="${BLOCKLISTS:-HaGeZi Pro|https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.txt,HaGeZi Threat Intelligence|https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.medium.txt,HaGeZi Encrypted DNS|https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/doh.txt}"
 
 NET=10.13.13          # VPN subnet is $NET.0/24
 GW="$NET.1"           # server address inside the VPN: DNS and admin panel

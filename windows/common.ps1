@@ -62,11 +62,11 @@ function Register-FierSecTask([string]$name, [string]$script, [int]$repeatMinute
 # ---------- Blocklists ----------
 # HaGeZi Multi Pro covers ads and trackers on its own (HaGeZi advises one
 # Multi tier, not several overlapping lists). Threat Intelligence Feeds adds
-# malware, phishing and scam domains. The full TIF list needs about 2 GB of
-# RAM in AdGuard Home.
+# malware, phishing and scam domains. The Medium version covers active
+# threats in about 1 GB of RAM; the full list needs about 2 GB.
 $DefaultBlocklists = [ordered]@{
     "HaGeZi Pro"                 = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.txt"
-    "HaGeZi Threat Intelligence" = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt"
+    "HaGeZi Threat Intelligence" = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.medium.txt"
     # Blocks other encrypted DNS servers, so apps can't skip FierSec.
     "HaGeZi Encrypted DNS"       = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/doh.txt"
 }
@@ -74,6 +74,7 @@ $DefaultBlocklists = [ordered]@{
 # domains aren't loaded twice. They can be added back in the panel.
 $RetiredBlocklists = @(
     "https://big.oisd.nl"
+    "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt"   # full TIF, replaced by the Medium version
     "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt"   # AdGuard DNS filter
     "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt"    # its older address
 )
