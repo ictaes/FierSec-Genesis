@@ -177,6 +177,7 @@ function New-ShieldBitmap([int]$size, [System.Drawing.Color]$fill, [System.Drawi
         "tick"  { $g.DrawLines($pen, [System.Drawing.PointF[]]@((P 10.5 16), (P 14.5 20.5), (P 21.5 11.5))) }
         "pause" { $g.DrawLine($pen, (P 13 11), (P 13 21)); $g.DrawLine($pen, (P 19 11), (P 19 21)) }
         "cross" { $g.DrawLine($pen, (P 11.5 11.5), (P 20.5 20.5)); $g.DrawLine($pen, (P 20.5 11.5), (P 11.5 20.5)) }
+        "alert" { $g.DrawLine($pen, (P 16 9.5), (P 16 17.5)); $g.FillEllipse((New-Object System.Drawing.SolidBrush $ink), [float](14.3 * $s), [float](21 * $s), [float](3.4 * $s), [float](3.4 * $s)) }
         default { $g.DrawLine($pen, (P 11.5 16), (P 20.5 16)) }
     }
     $g.Dispose()
@@ -187,6 +188,7 @@ $Looks = @{
     paused  = @{ Color = $Amber; Mark = "pause" }
     off     = @{ Color = $Red;   Mark = "cross" }
     unknown = @{ Color = $Grey;  Mark = "dash" }
+    attack  = @{ Color = $Red;   Mark = "alert" }   # Liminary Attack Mode
 }
 $Icons = @{}; $HeroArt = @{}
 foreach ($k in $Looks.Keys) {
@@ -293,6 +295,8 @@ function Set-DarkTitleBar($f) {
 . (Join-Path $PSScriptRoot "checkup-ui.ps1")
 # Per-app firewall and new-app alerts live in their own file.
 . (Join-Path $PSScriptRoot "firewall.ps1")
+# Liminary Attack Mode: shared rules (the rest is loaded after the weekly report).
+. (Join-Path $PSScriptRoot "attack-common.ps1")
 
 # ---------- Window ----------
 $W = 400            # client width; everything below is laid out at 100% scale
@@ -433,6 +437,12 @@ $y = $y + $checkupCard.Height + 12
 # Apps and firewall card (firewall.ps1).
 $y = $y + (Add-FirewallCard $form $M $y $CW) + 10
 
+# Liminary Attack Mode: one big red button (attack-ui.ps1).
+$btnAttack = Add-Button $form $M $y $CW 36 "Liminary Attack Mode..." $true
+Set-ButtonStyle $btnAttack $true $Red
+$btnAttack.Font = $fontHead
+$y = $y + 36 + 10
+
 # Footer.
 $lnkSettings = Add-Link $form $M $y 64 20 "Settings"
 $lnkUpdate = Add-Link $form ($M + 70) $y 150 20 "Check for updates"
@@ -469,6 +479,8 @@ $miVpn    = $menu.Items.Add("Connect VPN")
 $miScan   = $menu.Items.Add("Quick scan with Defender")
 $miCheckup = $menu.Items.Add("Security checkup...")
 $miCheck  = $menu.Items.Add("Check a file...")
+$miAttack = $menu.Items.Add("Liminary Attack Mode...")
+$miAttack.ForeColor = $Red
 [void]$menu.Items.Add("-")
 $miPanel  = $menu.Items.Add("Open AdGuard Home panel")
 $miExit   = $menu.Items.Add("Exit")
@@ -552,6 +564,12 @@ function Update-Ui {
             $toggleOn = $false; $tip = $AppName; $short = "Checking..."
         }
     }
+
+    # Liminary Attack Mode outranks everything else in the banner and tray.
+    $atk = Get-AttackLook
+    if ($atk) { $look = "attack"; $title = $atk.Title; $detail = $atk.Detail; $tip = $atk.Tip; $short = $atk.Short }
+    $btnAttack.Text = if ($atk) { "Liminary Attack Mode is ON: open" } else { "Liminary Attack Mode..." }
+    $miAttack.Text = if ($atk) { "Liminary Attack Mode is ON..." } else { "Liminary Attack Mode..." }
 
     $hero.BackColor = $Looks[$look].Color
     $heroPic.Image = $HeroArt[$look]
@@ -879,7 +897,7 @@ function Update-Defender {
 
 # Scans and updates run as your normal user through Defender's own tool,
 # in the background, so no Windows prompt is needed.
-function Start-DefenderJob([string]$kind) {
+function Start-DefenderJob([string]$kind, [switch]$NoAsk) {
     if ($script:ScanProc -and -not $script:ScanProc.HasExited) { return }
     if (-not (Test-Path $MpCmd)) {
         [void][System.Windows.Forms.MessageBox]::Show("Couldn't find Defender's scanner on this PC.", $AppName, "OK", "Error"); return
@@ -889,7 +907,9 @@ function Start-DefenderJob([string]$kind) {
         "full"   { @("-Scan", "-ScanType", "2") }
         "update" { @("-SignatureUpdate") }
     }
-    if ($kind -eq "full") {
+    # In Liminary Attack Mode only Defender's own connection to Microsoft is open.
+    if ($kind -eq "update" -and (Test-AttackActive)) { $args2 += "-MMPC" }
+    if ($kind -eq "full" -and -not $NoAsk) {
         $r = [System.Windows.Forms.MessageBox]::Show("A full scan checks every file and can take an hour or more. Your PC stays usable meanwhile. Start it?", $AppName, "YesNo", "Question")
         if ($r -ne "Yes") { return }
     }
@@ -917,6 +937,10 @@ function Set-DefenderSwitch([string]$name, [bool]$on) {
 
 # ---------- Weekly report (report.ps1) ----------
 . (Join-Path $PSScriptRoot "report.ps1")
+
+# ---------- Liminary Attack Mode (attack-mode.ps1, its window in attack-ui.ps1) ----------
+. (Join-Path $PSScriptRoot "attack-mode.ps1")
+. (Join-Path $PSScriptRoot "attack-ui.ps1")
 
 # ---------- Actions ----------
 function Set-Protection([bool]$enabled, [int]$minutes = 0) {
@@ -1121,6 +1145,8 @@ $miDefHistory.Add_Click({ Start-Process "windowsdefender://threathistory/" })
 $miDefOpen.Add_Click({ Start-Process "windowsdefender:" })
 $miScan.Add_Click({ Start-DefenderJob "quick" })
 $miCheckup.Add_Click({ Show-Checkup })
+$btnAttack.Add_Click({ Show-AttackWindow })
+$miAttack.Add_Click({ Show-AttackWindow })
 $miDefCheck.Add_Click({ Open-FileCheck })
 $miCheck.Add_Click({ Open-FileCheck })
 # Drop a file on the window to check it.
@@ -1180,6 +1206,7 @@ $timer.Add_Tick({
     $withStats = $form.Visible -and ($script:Tick % 10 -eq 0)
     Refresh-All -WithStats:$withStats
     Update-Firewall
+    try { Update-AttackMode } catch { }
     # Look for a new version shortly after start, then every 12 hours.
     if ($script:Tick % 14400 -eq 5) { Check-Updates }
     # Security checkup shortly after start, then every 6 hours.
@@ -1202,11 +1229,13 @@ Update-AssistantEntry
 if (-not $script:Settings.Password) { Show-Settings }
 if ($Background) { Refresh-All -WithStats } else { Show-Main }
 Start-FirewallMonitor
+Start-AttackMonitor
 $timer.Start()
 $showTimer.Start()
 $ctx = New-Object System.Windows.Forms.ApplicationContext
 [System.Windows.Forms.Application]::Run($ctx)
 $timer.Stop()
 Stop-FirewallMonitor
+Stop-AttackMonitor
 $tray.Dispose()
 $script:Mutex.ReleaseMutex()

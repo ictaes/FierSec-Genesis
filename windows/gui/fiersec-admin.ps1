@@ -22,21 +22,47 @@
     app-unblock-all    Remove every FierSec app block.
     firewall-on        Turn Windows Firewall on for all network types.
 
+  Liminary Attack Mode (attack-admin.ps1 has the details):
+    attack-on          Cut this PC off the network (except Defender), turn
+                       off the VPN and turn on ransomware protection.
+    attack-off         Undo all of that. -Value on keeps ransomware
+                       protection on. -Data <base64 JSON list of firewall
+                       rule names> leaves those rules off.
+    attack-fix         Put a setting back to FierSec's own: -Data <base64
+                       of {"Kind":"dns|hosts|winhttp|firewall","Name":..}>
+    attack-reapply     Put the isolation back if something changed it.
+    attack-offline-scan  Microsoft Defender Offline scan (restarts the PC).
+    attack-kill        Stop a process: -ProcessId <n>
+    attack-quarantine  Stop a program and move its file to quarantine:
+                       -Program <path>
+    attack-unquarantine / attack-qdelete   -Program <quarantine id>
+    attack-startup-off Turn off a startup entry: -Data <base64 JSON>
+    attack-startup-on  Turn it back on: -Program <id>
+
   Exit codes: 0 done, 2 WireGuard not installed, 3 tunnel not found,
   4 bad input, 5 anything else, 6 split tunneling needs setup-vpn.ps1,
   7 split tunneling saved but not in use (Windows Firewall is off, or the
   VPN server couldn't be looked up), so the full VPN is used,
-  8 program Windows or FierSec needs (app-block).
+  8 program Windows or FierSec needs (app-block, attack-*), 9 to 13 see
+  attack-admin.ps1.
+
+  If the FierSec app won't open while Attack Mode is on, end it from the
+  Start menu ("End Liminary Attack Mode"), or in PowerShell as
+  Administrator:
+    powershell -ExecutionPolicy Bypass -File "C:\Program Files\FierSec\Gui\fiersec-admin.ps1" -Action attack-off
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet("vpn-up", "vpn-down", "pause-dns", "start-adguard", "defender-set", "split-set", "app-block", "app-unblock", "app-unblock-all", "firewall-on")][string]$Action,
+    [Parameter(Mandatory)][ValidateSet("vpn-up", "vpn-down", "pause-dns", "start-adguard", "defender-set", "split-set", "app-block", "app-unblock", "app-unblock-all", "firewall-on",
+        "attack-on", "attack-off", "attack-reapply", "attack-offline-scan", "attack-kill", "attack-quarantine",
+        "attack-unquarantine", "attack-qdelete", "attack-startup-off", "attack-startup-on", "attack-fix")][string]$Action,
     [string]$Tunnel = "FierSec",
     [ValidateRange(1, 60)][int]$Minutes = 5,
     [ValidateSet("", "cfa", "pua", "network")][string]$Setting = "",
     [ValidateSet("", "on", "off")][string]$Value = "",
     [ValidatePattern('^[A-Za-z0-9+/=]{0,20000}$')][string]$Data = "",
-    [string]$Program = ""
+    [string]$Program = "",
+    [int]$ProcessId = 0
 )
 
 $ErrorActionPreference = "Stop"
@@ -70,7 +96,7 @@ function Get-NetworkKey {
 # wireguard.exe is a windowed program, so wait for it explicitly.
 function Invoke-WireGuard([string[]]$arguments) {
     $p = Start-Process -FilePath $WireGuard -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
-    if ($p.ExitCode -ne 0) { exit 5 }
+    return $p.ExitCode
 }
 
 function Set-ManualVpn([string]$mode) {
@@ -100,27 +126,72 @@ function Get-RuleNames([string]$path) {
     return @("FierSec-App-Out-$hash", "FierSec-App-In-$hash")
 }
 
+function Add-AppBlock([string]$path) {
+    $names = Get-RuleNames $path
+    Remove-NetFirewallRule -Name $names -ErrorAction SilentlyContinue
+    $leaf = Split-Path $path -Leaf
+    New-NetFirewallRule -Name $names[0] -DisplayName "FierSec: block $leaf (out)" -Description $path -Group $AppGroup `
+        -Direction Outbound -Action Block -Program $path -Profile Any -Enabled True | Out-Null
+    New-NetFirewallRule -Name $names[1] -DisplayName "FierSec: block $leaf (in)" -Description $path -Group $AppGroup `
+        -Direction Inbound -Action Block -Program $path -Profile Any -Enabled True | Out-Null
+}
+
+function Remove-AppBlock([string]$path) {
+    Remove-NetFirewallRule -Name (Get-RuleNames $path) -ErrorAction SilentlyContinue
+    # Also any rule in the group for this path, whatever its name.
+    Get-NetFirewallRule -Group $AppGroup -ErrorAction SilentlyContinue |
+        Where-Object { $_.Description -eq $path } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+}
+
+# ---------- VPN on or off; returns an exit code ----------
+function Set-FierSecVpn([bool]$up, [string]$name) {
+    if (-not (Test-TunnelName $name)) { return 4 }
+    if (-not (Test-Path $WireGuard)) { return 2 }
+    if (Test-SplitCapable $name) {
+        . $SplitLib
+        $code = Sync-FierSecVpn $VpnDir $name $WireGuard $up
+        if ($up -and $code -notin 0, 7) { return 5 }
+        if (-not $up -and $code -ne 0) { return 5 }
+        Set-ManualVpn $(if ($up) { "on" } else { "off" })
+        return $code
+    }
+    $svc = Get-Service -Name "WireGuardTunnel`$$name" -ErrorAction SilentlyContinue
+    if ($up) {
+        if (-not ($svc -and $svc.Status -eq "Running")) {
+            # Prefer the config setup-vpn.ps1 made; otherwise the encrypted
+            # copy the WireGuard app keeps. Both are in admin-only folders.
+            $conf = Join-Path $VpnDir "$name.conf"
+            if (-not (Test-Path -LiteralPath $conf)) { $conf = Join-Path $WgConfigs "$name.conf.dpapi" }
+            if (-not (Test-Path -LiteralPath $conf)) { return 3 }
+            if ((Invoke-WireGuard @("/installtunnelservice", "`"$conf`"")) -ne 0) { return 5 }
+        }
+    } elseif ($svc) {
+        if ((Invoke-WireGuard @("/uninstalltunnelservice", $name)) -ne 0) { return 5 }
+    }
+    Set-ManualVpn $(if ($up) { "on" } else { "off" })
+    return 0
+}
+
+# ---------- Liminary Attack Mode ----------
+. (Join-Path $PSScriptRoot "attack-common.ps1")
+. (Join-Path $PSScriptRoot "attack-admin.ps1")
+
 try {
+    if ($Action -like "attack-*") {
+        # The last value is the exit code, whatever else a cmdlet let slip out.
+        $result = @(Invoke-AttackAction $Action)
+        exit ([int]$result[-1])
+    }
     switch ($Action) {
         "app-block" {
             $path = Get-ProgramPath $Program
             if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { exit 4 }
             if ((Split-Path $path -Leaf).ToLowerInvariant() -in $ProtectedApps) { exit 8 }
-            $names = Get-RuleNames $path
-            Remove-NetFirewallRule -Name $names -ErrorAction SilentlyContinue
-            $leaf = Split-Path $path -Leaf
-            New-NetFirewallRule -Name $names[0] -DisplayName "FierSec: block $leaf (out)" -Description $path -Group $AppGroup `
-                -Direction Outbound -Action Block -Program $path -Profile Any -Enabled True | Out-Null
-            New-NetFirewallRule -Name $names[1] -DisplayName "FierSec: block $leaf (in)" -Description $path -Group $AppGroup `
-                -Direction Inbound -Action Block -Program $path -Profile Any -Enabled True | Out-Null
+            Add-AppBlock $path
         }
         "app-unblock" {
             # The file may be gone already, so only the path's shape is checked.
-            $path = Get-ProgramPath $Program
-            Remove-NetFirewallRule -Name (Get-RuleNames $path) -ErrorAction SilentlyContinue
-            # Also any rule in the group for this path, whatever its name.
-            Get-NetFirewallRule -Group $AppGroup -ErrorAction SilentlyContinue |
-                Where-Object { $_.Description -eq $path } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+            Remove-AppBlock (Get-ProgramPath $Program)
         }
         "app-unblock-all" {
             Remove-NetFirewallRule -Group $AppGroup -ErrorAction SilentlyContinue
@@ -171,36 +242,10 @@ try {
             }
         }
         "vpn-up" {
-            if (-not (Test-TunnelName $Tunnel)) { exit 4 }
-            if (-not (Test-Path $WireGuard)) { exit 2 }
-            if (Test-SplitCapable $Tunnel) {
-                . $SplitLib
-                $code = Sync-FierSecVpn $VpnDir $Tunnel $WireGuard $true
-                if ($code -notin 0, 7) { exit 5 }
-                Set-ManualVpn "on"
-                exit $code
-            }
-            $svc = Get-Service -Name "WireGuardTunnel`$$Tunnel" -ErrorAction SilentlyContinue
-            if (-not ($svc -and $svc.Status -eq "Running")) {
-                # Prefer the config setup-vpn.ps1 made; otherwise the encrypted
-                # copy the WireGuard app keeps. Both are in admin-only folders.
-                $conf = Join-Path $VpnDir "$Tunnel.conf"
-                if (-not (Test-Path -LiteralPath $conf)) { $conf = Join-Path $WgConfigs "$Tunnel.conf.dpapi" }
-                if (-not (Test-Path -LiteralPath $conf)) { exit 3 }
-                Invoke-WireGuard @("/installtunnelservice", "`"$conf`"")
-            }
-            Set-ManualVpn "on"
+            exit (Set-FierSecVpn $true $Tunnel)
         }
         "vpn-down" {
-            if (-not (Test-TunnelName $Tunnel)) { exit 4 }
-            if (-not (Test-Path $WireGuard)) { exit 2 }
-            if (Test-SplitCapable $Tunnel) {
-                . $SplitLib
-                if ((Sync-FierSecVpn $VpnDir $Tunnel $WireGuard $false) -ne 0) { exit 5 }
-            } elseif (Get-Service -Name "WireGuardTunnel`$$Tunnel" -ErrorAction SilentlyContinue) {
-                Invoke-WireGuard @("/uninstalltunnelservice", $Tunnel)
-            }
-            Set-ManualVpn "off"
+            exit (Set-FierSecVpn $false $Tunnel)
         }
     }
     exit 0
