@@ -48,7 +48,9 @@ try {
         Say "Blocking is already set up; updating FierSec's scripts"
         Copy-Item (Join-Path $PSScriptRoot "watchdog.ps1") $FierSecDir -Force
         $vpnDir = Join-Path $FierSecDir "VPN"
-        if (Test-Path (Join-Path $vpnDir "vpn-auto.ps1")) { Copy-Item (Join-Path $PSScriptRoot "vpn-auto.ps1") $vpnDir -Force }
+        if (Test-Path (Join-Path $vpnDir "vpn-auto.ps1")) {
+            Copy-Item (Join-Path $PSScriptRoot "vpn-auto.ps1"), (Join-Path $PSScriptRoot "vpn-split.ps1") $vpnDir -Force
+        }
     }
 
     Say "Installing the FierSec app"
