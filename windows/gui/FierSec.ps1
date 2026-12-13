@@ -387,6 +387,7 @@ $btnFull  = Add-Button $def (16 + $dbw + 8) 80 $dbw 30 "Full scan"
 $btnDefMore = Add-Button $def (16 + 2 * ($dbw + 8)) 80 $dbw 30 "More  $([char]0x25BE)"
 
 $defMenu = New-Object System.Windows.Forms.ContextMenuStrip
+$miDefCheck = $defMenu.Items.Add("Check a file (Defender + VirusTotal)...")
 $miDefUpdate = $defMenu.Items.Add("Update virus definitions")
 [void]$defMenu.Items.Add("-")
 $DefSwitches = [ordered]@{
@@ -438,6 +439,7 @@ $miWifi   = $menu.Items.Add("Wi-Fi login page won't load?")
 [void]$menu.Items.Add("-")
 $miVpn    = $menu.Items.Add("Connect VPN")
 $miScan   = $menu.Items.Add("Quick scan with Defender")
+$miCheck  = $menu.Items.Add("Check a file...")
 [void]$menu.Items.Add("-")
 $miPanel  = $menu.Items.Add("Open AdGuard Home panel")
 $miExit   = $menu.Items.Add("Exit")
@@ -937,6 +939,14 @@ function Do-WifiPause {
 
 function Open-Panel { Start-Process $script:Settings.Panel }
 
+# The file checker is its own window (FierSec-FileCheck.ps1), the same one
+# Explorer's "Check with FierSec" opens. With no path it asks for a file.
+function Open-FileCheck([string]$path = "") {
+    $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", "`"$(Join-Path $PSScriptRoot "FierSec-FileCheck.ps1")`"")
+    if ($path) { $argList += @("-Path", "`"$path`"") }
+    Start-Process -FilePath "powershell.exe" -ArgumentList $argList -WindowStyle Hidden
+}
+
 # Open just above the system tray, like other tray apps.
 function Show-Main {
     $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
@@ -1033,6 +1043,20 @@ $miDefUpdate.Add_Click({ Start-DefenderJob "update" })
 $miDefHistory.Add_Click({ Start-Process "windowsdefender://threathistory/" })
 $miDefOpen.Add_Click({ Start-Process "windowsdefender:" })
 $miScan.Add_Click({ Start-DefenderJob "quick" })
+$miDefCheck.Add_Click({ Open-FileCheck })
+$miCheck.Add_Click({ Open-FileCheck })
+# Drop a file on the window to check it.
+$form.AllowDrop = $true
+$form.Add_DragEnter({
+    param($s, $e)
+    if ($e.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) { $e.Effect = "Copy" }
+})
+$form.Add_DragDrop({
+    param($s, $e)
+    foreach ($f in @($e.Data.GetData([System.Windows.Forms.DataFormats]::FileDrop))) {
+        if (Test-Path -LiteralPath $f -PathType Leaf) { Open-FileCheck $f }
+    }
+})
 $lnkUpdate.Add_LinkClicked({ if ($script:Update) { Install-Update } else { Check-Updates -Manual } })
 $lnkWifi.Add_LinkClicked({ Do-WifiPause })
 $miWifi.Add_Click({ Do-WifiPause })

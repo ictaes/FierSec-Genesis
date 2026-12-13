@@ -91,6 +91,34 @@ For maintainers: bump `windows/VERSION` in a pull request. When it's
 merged to main, GitHub Actions builds the installer and publishes the
 release.
 
+## Check a file
+
+Not sure about a download? Right-click it in Explorer and choose
+**Check with FierSec** (on Windows 11, it's under **Show more options**).
+You can also drop a file on the FierSec window, or use **Check a file...**
+in the tray menu or the Defender card's **More** menu.
+
+Two checks run at once, and the window sums them up in one verdict:
+
+- **Microsoft Defender** scans the file on this PC. Nothing is sent
+  anywhere, and it works with no setup.
+- **VirusTotal** says what 70+ antivirus engines think of the file. Only
+  the file's SHA-256 fingerprint is sent, never the file itself.
+
+VirusTotal needs your own free API key: sign up at
+[virustotal.com](https://www.virustotal.com/gui/join-us) and copy the key
+from your profile menu (**API key**). FierSec asks for it the first time
+and keeps it encrypted with your Windows account (DPAPI) in
+`%APPDATA%\FierSec\virustotal.json`. Skip it and you still get the
+Defender scan; add it later with **VirusTotal key** in the checker window.
+Free keys allow 4 checks a minute and 500 a day, for personal use.
+
+If VirusTotal has never seen a file, you can choose **Upload...**. It
+warns you first, because VirusTotal keeps uploaded files and its paying
+customers can download them: only upload programs and installers, never
+documents, photos or anything personal. FierSec sends the file under a
+neutral name, so your file name isn't shared. Files up to 650 MB.
+
 ## VPN
 
 The app connects and disconnects the tunnel that `setup-vpn.ps1` made
