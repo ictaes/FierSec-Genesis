@@ -465,6 +465,7 @@ $miOpen.Font = New-Object System.Drawing.Font($miOpen.Font, [System.Drawing.Font
 $miAsk    = $menu.Items.Add("Ask FierSec...")
 $miAsk.Visible = $false
 $miReport = $menu.Items.Add("Weekly report")
+$miLists  = $menu.Items.Add("Blocklists...")
 $miToggle = $menu.Items.Add("Turn blocking off")
 $miPause  = New-Object System.Windows.Forms.ToolStripMenuItem "Pause blocking"
 foreach ($label in $PauseChoices.Keys) {
@@ -645,7 +646,8 @@ function Update-Stats {
     }
 }
 
-# -OnClick "report" opens the weekly report when the notice is clicked;
+# -OnClick "report" opens the weekly report and "blocklists" the Blocklists
+# window when the notice is clicked;
 # otherwise clicking it opens the main window.
 function Notify([string]$text, [System.Windows.Forms.ToolTipIcon]$kind = "Warning", [string]$OnClick = "") {
     $script:NotifyClick = $OnClick
@@ -944,6 +946,9 @@ function Set-DefenderSwitch([string]$name, [bool]$on) {
 # ---------- Weekly report (report.ps1) ----------
 . (Join-Path $PSScriptRoot "report.ps1")
 
+# ---------- Blocklists (blocklists-ui.ps1; facts from blocklists.ps1) ----------
+. (Join-Path $PSScriptRoot "blocklists-ui.ps1")
+
 # ---------- Liminary Attack Mode (attack-mode.ps1, its window in attack-ui.ps1) ----------
 . (Join-Path $PSScriptRoot "attack-mode.ps1")
 . (Join-Path $PSScriptRoot "attack-ui.ps1")
@@ -1176,8 +1181,13 @@ $miOpen.Add_Click({ Show-Main })
 $miAsk.Add_Click({ Open-Assistant })
 $lnkAsk.Add_LinkClicked({ Open-Assistant })
 $miReport.Add_Click({ Show-ReportWindow })
+$miLists.Add_Click({ Show-Blocklists })
 $lnkReport.Add_LinkClicked({ Show-ReportWindow })
-$tray.Add_BalloonTipClicked({ if ($script:NotifyClick -eq "report") { Show-ReportWindow -Latest } else { Show-Main } })
+$tray.Add_BalloonTipClicked({
+    if ($script:NotifyClick -eq "report") { Show-ReportWindow -Latest }
+    elseif ($script:NotifyClick -eq "blocklists") { Show-Blocklists }
+    else { Show-Main }
+})
 $miToggle.Add_Click({ Do-Toggle })
 $miVpn.Add_Click({ Do-Vpn })
 $miPanel.Add_Click({ Open-Panel })
@@ -1219,6 +1229,7 @@ $timer.Add_Tick({
     # Security checkup shortly after start, then every 6 hours.
     if ($script:Tick % 7200 -eq 8) { try { Invoke-Checkup -Background | Out-Null } catch { } }
     try { Invoke-ReportTick $script:Tick } catch { }
+    try { Invoke-BlocklistTick $script:Tick } catch { }
 })
 
 # ---------- Start ----------

@@ -108,6 +108,41 @@ something that passed before now fails (for example the firewall was
 turned off), the app tells you. The latest result and a short score
 history are kept in `%APPDATA%\FierSec\checkup.json`.
 
+## Blocklists
+
+**Blocklists...** in the tray menu shows each list AdGuard Home uses, when
+it last really updated, and how much it overlaps the lists above it.
+
+- **Updates:** AdGuard Home downloads every list again every 12 hours
+  (FierSec sets this and puts it back if it's changed to longer or
+  "never"). HaGeZi's lists change several times a day and say they expire
+  after 8 hours. **Update now** downloads them straight away.
+- **Checking it worked:** AdGuard Home marks a list as updated even when
+  the download fails, so FierSec reads the date the list's own maintainer
+  wrote into it instead. A task (`\FierSec\Blocklists`, as SYSTEM) does
+  this at startup, on network changes and every 6 hours. If a list is
+  more than 48 hours old, the app forces a refresh (at most every 6
+  hours) and warns you once a day until it recovers. The weekly report
+  shows how many new versions each list got.
+- **Overlap:** about 7% of the entries in the three default lists repeat
+  each other (mostly malware domains that are in both Multi Pro and
+  Threat Intelligence). AdGuard Home indexes a repeated domain once, so
+  these are left alone: rewriting the HaGeZi lists locally would save
+  only a few MB and lose the per-list names in the panel and Ask FierSec.
+- **OISD Big (optional):** about three quarters of OISD Big is already in
+  the HaGeZi lists. Turning it on (one UAC prompt) downloads it, keeps
+  only the domains the other enabled lists don't block (exactly or through
+  a parent domain), and loads that as a local list called "OISD Big
+  (extras only)". It's rebuilt every 12 hours. Only plain block rules are
+  kept, so it can never unblock anything. HaGeZi advises against stacking
+  big lists, so expect a few more broken sites; turn it off in the same
+  window.
+
+The task writes what it found to
+`C:\Program Files\FierSec\Status\blocklists.json` (readable by users,
+writable only by Administrators and SYSTEM) and logs to
+`C:\Program Files\FierSec\blocklists.log`.
+
 ## Weekly report
 
 Once a week FierSec pops up a notice with a short summary. Click it, or

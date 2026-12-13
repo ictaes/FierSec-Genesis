@@ -22,7 +22,9 @@ so blocking works in every app, not only the browser.
 
 - **Blocklists:** [HaGeZi](https://github.com/hagezi/dns-blocklists) Multi
   Pro for ads and trackers, HaGeZi Threat Intelligence Feeds (Medium) for
-  malware, phishing and scams, plus AdGuard safe browsing.
+  malware, phishing and scams, plus AdGuard safe browsing. Lists refresh
+  every 12 hours, and the app warns you if one stops updating. OISD Big
+  can be added on top, minus everything the HaGeZi lists already block.
 - **Encrypted DNS:** lookups go to Quad9 and Cloudflare over HTTPS, so your
   internet provider and public Wi-Fi can't see or change them.
 - **No way around it:** browsers' own secure DNS is turned off by policy,
