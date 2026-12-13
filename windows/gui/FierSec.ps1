@@ -344,8 +344,13 @@ foreach ($t in @(
 }
 $barTrack = Add-Control $stats "Panel" 16 92 ($CW - 32) 6
 $barTrack.BackColor = $C.Track
-$barFill = Add-Control $barTrack "Panel" 0 0 0 6
-$barFill.BackColor = $Green
+# The filled part is drawn, from the share stored in Tag (0 to 1).
+$barTrack.Tag = 0.0
+$barTrack.Add_Paint({
+    param($s, $e)
+    $w = [int]([double]$s.Width * [double]$s.Tag)
+    if ($w -gt 0) { $e.Graphics.FillRectangle((New-Object System.Drawing.SolidBrush $Green), 0, 0, $w, $s.Height) }
+})
 $lblPct = Add-Label $stats 16 102 ($CW - 32) 18 "" $fontSmall $C.Muted
 
 [void](Add-Label $stats 16 130 ($CW - 32) 20 "Most blocked" $fontHead $C.Text)
@@ -526,7 +531,9 @@ function Update-Stats {
         $Tiles.threats.Text = Format-Count $s.num_replaced_safebrowsing
         $Tiles.threats.ForeColor = if ([long]$s.num_replaced_safebrowsing -gt 0) { $Red } else { $C.Text }
         $Tiles.total.Text   = Format-Count $total
-        $barFill.Width = [int]($barTrack.Width * [Math]::Min(1, $pct / 100))
+        $frac = [double]$pct / 100.0
+        if ($frac -gt 1) { $frac = 1.0 }
+        $barTrack.Tag = $frac; $barTrack.Invalidate()
         $lblPct.Text = "{0:0.#}% of lookups were blocked" -f $pct
 
         $top = @()
@@ -544,7 +551,7 @@ function Update-Stats {
         }
     } catch {
         foreach ($t in $Tiles.Values) { $t.Text = "-" }
-        $barFill.Width = 0
+        $barTrack.Tag = 0.0; $barTrack.Invalidate()
         $lblPct.Text = "Stats aren't available right now."
         foreach ($row in $TopRows) { $row[0].Text = ""; $row[1].Text = "" }
     }
