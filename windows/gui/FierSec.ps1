@@ -2,7 +2,8 @@
 .SYNOPSIS
   FierSec Genesis tray app. Shows whether ad and malware blocking is on,
   lets you turn it off or pause it, shows what was blocked, and connects or
-  disconnects the WireGuard VPN.
+  disconnects the WireGuard VPN. Also shows which apps are online and
+  blocks any of them with Windows Firewall (see firewall.ps1).
 
   Runs as your normal user. Actions that need Administrator rights (VPN on
   or off, starting the blocking service, security checkup fixes) go through
@@ -290,6 +291,8 @@ function Set-DarkTitleBar($f) {
 # ---------- Security checkup (checks in checkup.ps1, its window in checkup-ui.ps1) ----------
 . (Join-Path $PSScriptRoot "checkup.ps1")
 . (Join-Path $PSScriptRoot "checkup-ui.ps1")
+# Per-app firewall and new-app alerts live in their own file.
+. (Join-Path $PSScriptRoot "firewall.ps1")
 
 # ---------- Window ----------
 $W = 400            # client width; everything below is laid out at 100% scale
@@ -425,9 +428,12 @@ $miDefOpen = $defMenu.Items.Add("Open Windows Security")
 # Security checkup card.
 $y = $y + 118 + 12
 $checkupCard = Add-CheckupCard $form $M $y $CW
+$y = $y + $checkupCard.Height + 12
+
+# Apps and firewall card (firewall.ps1).
+$y = $y + (Add-FirewallCard $form $M $y $CW) + 10
 
 # Footer.
-$y = $y + $checkupCard.Height + 10
 $lnkSettings = Add-Link $form $M $y 64 20 "Settings"
 $lnkUpdate = Add-Link $form ($M + 70) $y 150 20 "Check for updates"
 $lblUpdated = Add-Label $form ($M + 224) $y ($CW - 224) 20 "" $fontSmall $C.Muted
@@ -466,6 +472,7 @@ $miCheck  = $menu.Items.Add("Check a file...")
 [void]$menu.Items.Add("-")
 $miPanel  = $menu.Items.Add("Open AdGuard Home panel")
 $miExit   = $menu.Items.Add("Exit")
+Add-FirewallMenu $menu $miScan
 $tray.ContextMenuStrip = $menu
 
 # ---------- State ----------
@@ -1172,6 +1179,7 @@ $timer.Add_Tick({
     # Status every few seconds; stats every 30 seconds, and only while the window is open.
     $withStats = $form.Visible -and ($script:Tick % 10 -eq 0)
     Refresh-All -WithStats:$withStats
+    Update-Firewall
     # Look for a new version shortly after start, then every 12 hours.
     if ($script:Tick % 14400 -eq 5) { Check-Updates }
     # Security checkup shortly after start, then every 6 hours.
@@ -1193,10 +1201,12 @@ $showTimer.Add_Tick({ if (-not $script:InDialog -and $script:ShowSignal.WaitOne(
 Update-AssistantEntry
 if (-not $script:Settings.Password) { Show-Settings }
 if ($Background) { Refresh-All -WithStats } else { Show-Main }
+Start-FirewallMonitor
 $timer.Start()
 $showTimer.Start()
 $ctx = New-Object System.Windows.Forms.ApplicationContext
 [System.Windows.Forms.Application]::Run($ctx)
 $timer.Stop()
+Stop-FirewallMonitor
 $tray.Dispose()
 $script:Mutex.ReleaseMutex()

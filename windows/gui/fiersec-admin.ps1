@@ -16,20 +16,27 @@
     split-set          Save which sites skip the VPN (split tunneling) and,
                        if the VPN is on, reconnect it with them:
                        -Data <base64 of {"Enabled":..,"LocalNetwork":..,"Sites":[..]}>
+    app-block          Block a program from the network with Windows
+                       Firewall rules (group "FierSec Apps"): -Program <path>
+    app-unblock        Remove FierSec's block rules for -Program <path>.
+    app-unblock-all    Remove every FierSec app block.
+    firewall-on        Turn Windows Firewall on for all network types.
 
   Exit codes: 0 done, 2 WireGuard not installed, 3 tunnel not found,
   4 bad input, 5 anything else, 6 split tunneling needs setup-vpn.ps1,
   7 split tunneling saved but not in use (Windows Firewall is off, or the
-  VPN server couldn't be looked up), so the full VPN is used.
+  VPN server couldn't be looked up), so the full VPN is used,
+  8 program Windows or FierSec needs (app-block).
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet("vpn-up", "vpn-down", "pause-dns", "start-adguard", "defender-set", "split-set")][string]$Action,
+    [Parameter(Mandatory)][ValidateSet("vpn-up", "vpn-down", "pause-dns", "start-adguard", "defender-set", "split-set", "app-block", "app-unblock", "app-unblock-all", "firewall-on")][string]$Action,
     [string]$Tunnel = "FierSec",
     [ValidateRange(1, 60)][int]$Minutes = 5,
     [ValidateSet("", "cfa", "pua", "network")][string]$Setting = "",
     [ValidateSet("", "on", "off")][string]$Value = "",
-    [ValidatePattern('^[A-Za-z0-9+/=]{0,20000}$')][string]$Data = ""
+    [ValidatePattern('^[A-Za-z0-9+/=]{0,20000}$')][string]$Data = "",
+    [string]$Program = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -72,8 +79,55 @@ function Set-ManualVpn([string]$mode) {
         ConvertTo-Json | Set-Content (Join-Path $VpnDir "manual.json")
 }
 
+# ---------- Per-app firewall ----------
+$AppGroup = "FierSec Apps"
+# Never block these: Windows, Defender or FierSec stop working.
+$ProtectedApps = @("svchost.exe", "lsass.exe", "services.exe", "wininit.exe", "winlogon.exe", "csrss.exe", "smss.exe",
+                   "msmpeng.exe", "nissrv.exe", "mpdefendercoreservice.exe", "adguardhome.exe", "wireguard.exe")
+
+# A full local path to an .exe, with nothing that could break out of the
+# rule. Exits 4 otherwise.
+function Get-ProgramPath([string]$path) {
+    $path = $path.Trim().Trim('"')
+    if ($path -notmatch '^[A-Za-z]:\\[^"<>|?*\r\n]+\.exe$' -or $path -match '\\\.\.\\') { exit 4 }
+    return $path
+}
+
+# Rule names from the path, so block and unblock find the same rules.
+function Get-RuleNames([string]$path) {
+    $bytes = [Text.Encoding]::UTF8.GetBytes($path.ToLowerInvariant())
+    $hash = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($bytes)).Replace("-", "").Substring(0, 20)
+    return @("FierSec-App-Out-$hash", "FierSec-App-In-$hash")
+}
+
 try {
     switch ($Action) {
+        "app-block" {
+            $path = Get-ProgramPath $Program
+            if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { exit 4 }
+            if ((Split-Path $path -Leaf).ToLowerInvariant() -in $ProtectedApps) { exit 8 }
+            $names = Get-RuleNames $path
+            Remove-NetFirewallRule -Name $names -ErrorAction SilentlyContinue
+            $leaf = Split-Path $path -Leaf
+            New-NetFirewallRule -Name $names[0] -DisplayName "FierSec: block $leaf (out)" -Description $path -Group $AppGroup `
+                -Direction Outbound -Action Block -Program $path -Profile Any -Enabled True | Out-Null
+            New-NetFirewallRule -Name $names[1] -DisplayName "FierSec: block $leaf (in)" -Description $path -Group $AppGroup `
+                -Direction Inbound -Action Block -Program $path -Profile Any -Enabled True | Out-Null
+        }
+        "app-unblock" {
+            # The file may be gone already, so only the path's shape is checked.
+            $path = Get-ProgramPath $Program
+            Remove-NetFirewallRule -Name (Get-RuleNames $path) -ErrorAction SilentlyContinue
+            # Also any rule in the group for this path, whatever its name.
+            Get-NetFirewallRule -Group $AppGroup -ErrorAction SilentlyContinue |
+                Where-Object { $_.Description -eq $path } | Remove-NetFirewallRule -ErrorAction SilentlyContinue
+        }
+        "app-unblock-all" {
+            Remove-NetFirewallRule -Group $AppGroup -ErrorAction SilentlyContinue
+        }
+        "firewall-on" {
+            Set-NetFirewallProfile -Profile Domain, Private, Public -Enabled True
+        }
         "defender-set" {
             if (-not $Setting -or -not $Value) { exit 4 }
             $v = if ($Value -eq "on") { 1 } else { 0 }

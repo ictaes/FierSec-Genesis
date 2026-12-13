@@ -50,6 +50,8 @@ Remove-NetFirewallRule -Group "FierSec VPN" -ErrorAction SilentlyContinue
 # DNS, so the PC keeps working even if the rest fails.
 Say "Restoring DNS settings"
 Remove-NetFirewallRule -Group "FierSec" -ErrorAction SilentlyContinue
+# Per-app blocks made in the FierSec app.
+Remove-NetFirewallRule -Group "FierSec Apps" -ErrorAction SilentlyContinue
 $saved = @{}
 if (Test-Path $DnsBackup) {
     foreach ($b in @(Get-Content $DnsBackup -Raw | ConvertFrom-Json)) { $saved[$b.Name] = $b }
