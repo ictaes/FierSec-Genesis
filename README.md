@@ -12,6 +12,9 @@ FierSec Genesis has two parts:
    that shows whether you're protected, pauses blocking and connects the
    VPN: [docs/windows-gui.md](docs/windows-gui.md). Manual steps:
    [docs/windows-local.md](docs/windows-local.md).
+   Optional add-on, downloaded separately: **Ask FierSec**, a small AI on
+   your PC that answers questions like "why is this site blocked?":
+   [docs/assistant.md](docs/assistant.md).
 2. **Optional VPN server** (the container in this folder): WireGuard and
    AdGuard Home in one container. Run it on a spare Linux machine at home,
    such as an old laptop, and connect your PC to it when you're on public
