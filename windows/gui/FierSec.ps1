@@ -378,7 +378,8 @@ $y = $y + 254 + 12
 $vpn = Add-Card $form $M $y $CW 76
 $dotVpn = Add-Dot $vpn 16 21
 $lblVpn = Add-Label $vpn 34 14 180 24 "VPN" $fontHead $C.Text
-$lblTunnel = Add-Label $vpn 34 40 200 20 "" $fontSmall $C.Muted
+$lblTunnel = Add-Label $vpn 34 40 100 20 "" $fontSmall $C.Muted
+$lnkSplit = Add-Link $vpn 136 39 96 20 "VPN rules"
 $btnVpn = Add-Button $vpn ($CW - 132) 21 116 34 "Connect" $true
 
 # Microsoft Defender card.
@@ -955,9 +956,10 @@ function Do-Vpn {
         2  { "WireGuard isn't installed. Get it from wireguard.com/install, then import your tunnel." }
         3  { "There's no tunnel called '$tunnel' in the WireGuard app. Import your .conf file there first, or change the tunnel name in Settings." }
         4  { "'$tunnel' isn't a valid tunnel name. Change it in Settings." }
+        7  { "The VPN is on, but without your VPN rules, so everything goes through it. Split tunneling needs Windows Firewall on and the VPN server reachable." }
         default { "Couldn't change the VPN. Open the WireGuard app to see its log." }
     }
-    if ($msg) { [System.Windows.Forms.MessageBox]::Show($msg, $AppName, "OK", "Error") | Out-Null }
+    if ($msg) { [System.Windows.Forms.MessageBox]::Show($msg, $AppName, "OK", $(if ($code -eq 7) { "Warning" } else { "Error" })) | Out-Null }
     $script:VpnActionAt = Get-Date
     Refresh-All
 }
@@ -998,6 +1000,8 @@ function Show-Main {
     Refresh-All -WithStats
 }
 
+
+. (Join-Path $PSScriptRoot "split-dialog.ps1")   # Show-SplitRules
 
 function Show-Settings {
     if ($script:InDialog) { return }
@@ -1071,6 +1075,7 @@ $btnPause.Add_Click({ $pauseMenu.Show($btnPause, (New-Object System.Drawing.Poin
 $btnPanel.Add_Click({ Open-Panel })
 $btnVpn.Add_Click({ Do-Vpn })
 $lnkSettings.Add_LinkClicked({ Show-Settings })
+$lnkSplit.Add_LinkClicked({ Show-SplitRules })
 $btnQuick.Add_Click({ Start-DefenderJob "quick" })
 $btnFull.Add_Click({ Start-DefenderJob "full" })
 $btnDefMore.Add_Click({ $defMenu.Show($btnDefMore, (New-Object System.Drawing.Point 0, $btnDefMore.Height)) })

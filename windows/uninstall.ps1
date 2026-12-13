@@ -35,6 +35,8 @@ if ((Get-Service "WireGuardTunnel`$FierSec" -ErrorAction SilentlyContinue) -and 
     Say "Turning off the FierSec VPN"
     & $WgExe /uninstalltunnelservice FierSec
 }
+# Split tunneling's kill switch (vpn-split.ps1), now that the tunnel is off.
+Remove-NetFirewallRule -Group "FierSec VPN" -ErrorAction SilentlyContinue
 
 # DNS, so the PC keeps working even if the rest fails.
 Say "Restoring DNS settings"
