@@ -29,11 +29,12 @@ if [ -n "${LLAMA_ZIP_FILE:-}" ]; then
 else
   # Needs the gh CLI (GH_TOKEN in GitHub Actions).
   # Asset names have changed over time, so match loosely and use the real name.
-  PICK='select(.draft == false and .prerelease == false) | . as $r
+  PICK='select(.draft == false) | . as $r
     | [.assets[] | select(.name | test("win.*vulkan.*x64.*\\.zip$")) | select(.name | test("cudart") | not)][0]
     | select(. != null) | "\($r.tag_name) \(.name) \(.digest // "")"'
   if [ "$LLAMA_TAG" = auto ]; then
     FOUND=$(gh api "repos/ggml-org/llama.cpp/releases?per_page=30" --jq "[.[] | $PICK][0] // empty")
+    [ -n "$FOUND" ] || gh api "repos/ggml-org/llama.cpp/releases?per_page=1" --jq ".[0] | {tag_name, draft, prerelease}" >&2
   else
     FOUND=$(gh api "repos/ggml-org/llama.cpp/releases/tags/$LLAMA_TAG" --jq "$PICK")
   fi
