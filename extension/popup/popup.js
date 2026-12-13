@@ -66,7 +66,7 @@ async function showApp() {
     $("pcSection").hidden = true;
     $("openApp").hidden = true;
     problem(r.missing
-      ? "Can't reach the FierSec app. Install or update FierSec Genesis (0.1.21 or later), then restart the browser. In-page blocking works without it."
+      ? "Can't reach the FierSec app. Install or update FierSec Genesis (0.1.22 or later), then restart the browser. In-page blocking works without it."
       : r.error);
     return;
   }

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "FierSec Genesis",
   "short_name": "FierSec",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "description": "Companion to the FierSec Genesis app: blocks ads and trackers inside pages, hides empty ad slots and cookie banners, and explains blocked sites.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0CjQLfCwgT+wgMNNjpY162E2R73VWM9+9b5jxNXgMzJZrp/V/09uPu2Vltg92IH252+SDr/ysp2f//WH3b/WDmxnXSazZ0/4R1fXt7obetZYOUZIv727ELgDe0YGBg+Xc9UsvudPuv8xXsNCfg2BNBPgoJbHoN4wAsOieYrD46+r6yOChGkHVGEiUxFAI4BxIJHDbCqbhCk4I+12rfht68XPsPjJGt8I/uozjkI6NZkOTSw6C+86+X+Zp3PqQcDVJwjPUa+sJbfuZlR3RJB/lp1a41n5ZHeD6niy8AMyoT2ra2QdetbVfE5uLBcznpvmex0cgMIpSh8LgBBIccCU8wIDAQAB",
   "minimum_chrome_version": "116",

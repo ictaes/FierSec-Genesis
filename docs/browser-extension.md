@@ -42,7 +42,7 @@ FierSec app.
 
 ## Install
 
-The extension is installed with FierSec Genesis 0.1.21 and later, in
+The extension is installed with FierSec Genesis 0.1.22 and later, in
 `C:\Program Files\FierSec\Gui\Extension`. Browsers only install extensions
 from their stores by themselves, so add it once by hand:
 
