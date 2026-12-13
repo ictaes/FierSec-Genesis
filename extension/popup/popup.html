@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>FierSec Genesis</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <img src="../icons/32.png" alt="" width="24" height="24">
+    <h1>FierSec Genesis</h1>
+    <span id="state" class="pill">…</span>
+  </header>
+
+  <div id="appProblem" class="notice" hidden></div>
+
+  <section>
+    <div class="row">
+      <div>
+        <div id="siteName" class="strong">This page</div>
+        <div id="siteCount" class="muted">Ads and trackers blocked here: …</div>
+      </div>
+      <label class="switch" title="Block ads, trackers and banners on this site">
+        <input type="checkbox" id="siteOn"><span></span>
+      </label>
+    </div>
+    <p id="siteNote" class="muted small" hidden>The extension is off for this site. FierSec still blocks dangerous domains for the whole PC.</p>
+  </section>
+
+  <section id="pcSection">
+    <div class="strong">This PC</div>
+    <div id="pcStats" class="muted">…</div>
+    <div id="pauseRow" class="buttons">
+      <span class="muted small">Pause blocking:</span>
+      <button data-min="5">5 min</button>
+      <button data-min="15">15 min</button>
+      <button data-min="60">1 hour</button>
+    </div>
+    <div id="resumeRow" class="buttons" hidden>
+      <button id="resume" class="primary">Turn blocking back on</button>
+    </div>
+    <p id="attackNote" class="notice small" hidden>Liminary Attack Mode is on. Use the FierSec app to change blocking.</p>
+  </section>
+
+  <section id="downloads" hidden>
+    <div class="strong">Recent downloads</div>
+    <ul id="downloadList"></ul>
+  </section>
+
+  <details>
+    <summary>Settings</summary>
+    <label class="check"><input type="checkbox" data-key="blockAds"> Block ads and trackers inside pages</label>
+    <label class="check"><input type="checkbox" data-key="hideAds"> Hide empty ad spaces</label>
+    <label class="check"><input type="checkbox" data-key="hideCookies"> Hide cookie banners (accepts nothing)</label>
+    <label class="check"><input type="checkbox" data-key="explainBlocked"> Explain sites FierSec blocks</label>
+    <label class="check"><input type="checkbox" data-key="checkDownloads"> Offer to check risky downloads</label>
+  </details>
+
+  <footer>
+    <button id="openApp" class="link">Open the FierSec app</button>
+  </footer>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

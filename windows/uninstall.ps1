@@ -38,6 +38,12 @@ Remove-Item (Join-Path $env:LOCALAPPDATA "FierSec\Assistant") -Recurse -Force -E
 try { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree('SOFTWARE\Classes\*\shell\FierSecCheck', $false) } catch { }
 try { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree('SOFTWARE\Classes\*\shell\FierSecSandbox', $false) } catch { }
 
+# Browser extension bridge (the extension itself is removed in the browser).
+foreach ($browserKey in 'SOFTWARE\Google\Chrome\NativeMessagingHosts\com.fiersec.genesis',
+                        'SOFTWARE\Microsoft\Edge\NativeMessagingHosts\com.fiersec.genesis') {
+    try { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree($browserKey, $false) } catch { }
+}
+
 # Liminary Attack Mode: bring the network back first.
 if (Test-Path (Join-Path $FierSecDir "AttackMode\active.json")) {
     Say "Ending Liminary Attack Mode"

@@ -66,7 +66,10 @@ Section "FierSec blocking and app" SecMain
   File "${STAGE}\packages\*"
   SetOutPath "$INSTDIR\gui"
   File "${STAGE}\gui\*.ps1"
+  File "${STAGE}\gui\*.cmd"
+  File "${STAGE}\gui\*.json"
   File "${STAGE}\gui\fiersec.ico"
+  File /r "${STAGE}\gui\Extension"
   WriteUninstaller "$INSTDIR\Uninstall FierSec.exe"
 
   WriteRegStr HKLM "${REGKEY}" "DisplayName" "${NAME}"

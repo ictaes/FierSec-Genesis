@@ -6,10 +6,10 @@ name: Windows installer
 
 on:
   pull_request:
-    paths: ["windows/**", ".github/workflows/installer.yml"]
+    paths: ["windows/**", "extension/**", ".github/workflows/installer.yml"]
   push:
     branches: [main]
-    paths: ["windows/**", ".github/workflows/installer.yml"]
+    paths: ["windows/**", "extension/**", ".github/workflows/installer.yml"]
   workflow_dispatch:
 
 permissions:
@@ -32,6 +32,12 @@ jobs:
             foreach ($e in $errors) { Write-Host "$($f.Name): $e"; $bad++ }
           }
           if ($bad) { exit 1 }
+      - name: Check the browser extension
+        run: |
+          for f in extension/*.js extension/*/*.js; do cp "$f" /tmp/check.mjs && node --check /tmp/check.mjs || { echo "$f" >&2; exit 1; }; done
+          for f in extension/manifest.json extension/rules/*.json windows/gui/*.json; do jq empty "$f"; done
+          v=$(jq -r .version extension/manifest.json)
+          [ "$v" = "$(cat windows/VERSION)" ] || { echo "extension/manifest.json version $v doesn't match windows/VERSION" >&2; exit 1; }
       - name: Build installer
         run: |
           echo "VERSION=$(cat windows/VERSION)" >> "$GITHUB_ENV"
@@ -52,5 +58,7 @@ jobs:
           gh release create "v$VERSION" \
             windows/installer/dist/FierSecGenesis-Setup.exe \
             windows/installer/dist/FierSecGenesis-Setup.exe.sha256 \
+            "windows/installer/dist/FierSec-Extension-$VERSION.zip" \
+            "windows/installer/dist/FierSec-Extension-$VERSION.zip.sha256" \
             --latest --target "$GITHUB_SHA" --title "FierSec Genesis $VERSION" \
-            --notes "Install or update: run FierSecGenesis-Setup.exe. The FierSec app also offers this update by itself."
+            --notes "Install or update: run FierSecGenesis-Setup.exe. The FierSec app also offers this update by itself. The browser extension is installed with the app; FierSec-Extension-$VERSION.zip is the same extension on its own."
