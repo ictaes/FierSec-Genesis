@@ -91,6 +91,13 @@ For maintainers: bump `windows/VERSION` in a pull request. When it's
 merged to main, GitHub Actions builds the installer and publishes the
 release.
 
+## Ask FierSec (optional add-on)
+
+If you install the separate **Ask FierSec** add-on, an **Ask FierSec**
+link appears in the window (next to the Wi-Fi link) and in the tray menu,
+and clicking a domain under *Most blocked* asks why it was blocked.
+Without the add-on none of this shows. See [assistant.md](assistant.md).
+
 ## VPN
 
 The app connects and disconnects the tunnel that `setup-vpn.ps1` made

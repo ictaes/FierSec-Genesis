@@ -52,5 +52,5 @@ jobs:
           gh release create "v$VERSION" \
             windows/installer/dist/FierSecGenesis-Setup.exe \
             windows/installer/dist/FierSecGenesis-Setup.exe.sha256 \
-            --target "$GITHUB_SHA" --title "FierSec Genesis $VERSION" \
+            --latest --target "$GITHUB_SHA" --title "FierSec Genesis $VERSION" \
             --notes "Install or update: run FierSecGenesis-Setup.exe. The FierSec app also offers this update by itself."

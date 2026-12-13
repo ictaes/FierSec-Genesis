@@ -1,0 +1,59 @@
+#!/bin/sh
+# Builds dist/AskFierSec-Setup.exe, the optional Ask FierSec add-on (version
+# from ../VERSION unless given). Needs NSIS 3, curl, unzip and sha256sum.
+#
+# Bundles llama.cpp's llama-server for Windows (Vulkan build: uses the
+# graphics card when it can, the processor otherwise). The AI model isn't
+# bundled; the app downloads it on first use and checks its SHA-256.
+set -eu
+cd "$(dirname "$0")"
+VERSION="${1:-$(cat ../VERSION)}"
+LLAMA_TAG="b13235"                       # llama.cpp release to bundle
+LLAMA_ZIP="llama-$LLAMA_TAG-bin-win-vulkan-x64.zip"
+# SHA-256 of that zip. Empty: take GitHub's published digest for the asset
+# (needs the gh CLI), print it, and fail so it gets pinned here.
+LLAMA_SHA256="${LLAMA_SHA256:-}"
+
+rm -rf stage dist
+mkdir -p stage/llama dist
+cp ../AskFierSec.ps1 ../guide.txt ../model.json stage/
+printf '%s\n' "$VERSION" > stage/VERSION
+cp ../../windows/gui/fiersec.ico stage/
+
+if [ -n "${LLAMA_ZIP_FILE:-}" ]; then
+  cp "$LLAMA_ZIP_FILE" "stage/$LLAMA_ZIP"     # for offline test builds
+else
+  curl -fsSL --retry 3 -o "stage/$LLAMA_ZIP" "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_TAG/$LLAMA_ZIP"
+fi
+ACTUAL=$(sha256sum "stage/$LLAMA_ZIP" | cut -d' ' -f1)
+if [ -z "$LLAMA_SHA256" ]; then
+  if [ -n "${LLAMA_ZIP_FILE:-}" ]; then
+    LLAMA_SHA256="$ACTUAL"
+  else
+    LLAMA_SHA256=$(gh api "repos/ggml-org/llama.cpp/releases/tags/$LLAMA_TAG" \
+      --jq ".assets[] | select(.name == \"$LLAMA_ZIP\") | .digest" | sed 's/^sha256://')
+    [ -n "$LLAMA_SHA256" ] || { echo "GitHub has no digest for $LLAMA_ZIP; pin LLAMA_SHA256 by hand." >&2; exit 1; }
+  fi
+fi
+[ "$ACTUAL" = "$LLAMA_SHA256" ] || { echo "$LLAMA_ZIP: SHA-256 $ACTUAL, expected $LLAMA_SHA256" >&2; exit 1; }
+echo "$LLAMA_ZIP OK ($ACTUAL)"
+unzip -q -o "stage/$LLAMA_ZIP" -d stage/llama
+rm "stage/$LLAMA_ZIP"
+# Some releases put everything in a subfolder; flatten it.
+if [ ! -f stage/llama/llama-server.exe ]; then
+  sub=$(dirname "$(find stage/llama -name llama-server.exe | head -n 1)")
+  [ -n "$sub" ] && [ -f "$sub/llama-server.exe" ] || { echo "llama-server.exe not found in $LLAMA_ZIP" >&2; exit 1; }
+  mv "$sub"/* stage/llama/
+fi
+# Only the server and its libraries are needed.
+find stage/llama -maxdepth 1 -type f -name '*.exe' ! -name 'llama-server.exe' -delete
+
+cat > stage/THIRD-PARTY.txt <<NOTICE
+Ask FierSec bundles llama.cpp ($LLAMA_TAG), MIT License, https://github.com/ggml-org/llama.cpp
+and downloads on first use: $(sed -n 's/.*"name": *"\(.*\)".*/\1/p' ../model.json), $(sed -n 's/.*"license": *"\(.*\)".*/\1/p' ../model.json),
+from $(sed -n 's/.*"url": *"\(.*\)".*/\1/p' ../model.json)
+NOTICE
+
+makensis -V2 -DVERSION="$VERSION" -DSTAGE=stage -DOUTFILE=dist/AskFierSec-Setup.exe AskFierSec.nsi
+rm -rf stage
+(cd dist && sha256sum AskFierSec-Setup.exe > AskFierSec-Setup.exe.sha256 && cat AskFierSec-Setup.exe.sha256)

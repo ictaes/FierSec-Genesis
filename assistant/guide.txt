@@ -1,0 +1,46 @@
+FierSec Genesis is a free safety app for this Windows PC. It has these parts:
+
+1. Blocking (AdGuard Home, running on this PC). Every app's DNS lookups go to it. It blocks:
+   - ads and trackers, using the lists AdGuard DNS filter, OISD Big and HaGeZi Pro;
+   - malware and phishing sites, using AdGuard safe browsing and the HaGeZi Threat Intelligence list;
+   - known encrypted DNS servers (HaGeZi Encrypted DNS list), so apps can't sneak around the filter.
+   When a site is blocked it simply doesn't load, or parts of a page are missing. FierSec can't see
+   what is on a page, only which addresses were looked up.
+   "Threats stopped" in the app counts lookups blocked by safe browsing (malware or phishing).
+   Lookups are sent on encrypted (Quad9 and Cloudflare) so the network can't see or change them.
+   A domain blocked by a list was usually blocked because that list's authors classed it as an ad,
+   tracker, malware or phishing address. A rule starting with @@ is an allow rule. Rules a person
+   added themselves are under "Custom filtering rules".
+
+2. The FierSec app: the shield next to the clock. Green tick = protected. Amber pause = paused, or
+   normal DNS for a while (Wi-Fi login pause or a failsafe). Red cross = blocking off or the service
+   stopped. Grey dash = checking or the AdGuard Home password is needed (Settings link).
+   Buttons: Turn off / Turn on, Pause (5 min, 30 min, 1 hour; it comes back by itself), Open panel.
+   "Wi-Fi login page won't load?" uses normal DNS for 5 minutes so hotel or cafe login pages work.
+   The stats card shows the last 24 hours and the most blocked domains.
+
+3. Unblocking a site you trust (the person does this; Ask FierSec can't):
+   - Quick: Pause for 5 minutes, then load the site. Blocking comes back by itself.
+   - Lasting: click Open panel, sign in (user admin), go to Query log, find the domain and click
+     Unblock. Or Filters > Custom filtering rules and add a line like @@||example.com^ then Apply.
+   - Don't unblock a domain blocked as malware or phishing (safe browsing or Threat Intelligence)
+     unless you are sure it is a false alarm.
+   - Browsers cache DNS: after unblocking, reload the page or restart the browser.
+
+4. VPN (optional): WireGuard. The app's VPN card connects or disconnects the tunnel. It can turn on by
+   itself on Wi-Fi that isn't the person's own. It is for safety on public Wi-Fi, not anonymity.
+
+5. Microsoft Defender card: shows whether Defender is on, how old its virus definitions are, the last
+   scan, and threats found in the last 30 days. Quick scan and Full scan run in the background.
+   More menu: update definitions, threat history, Windows Security, and three extra protections:
+   ransomware protection (controlled folder access), block potentially unwanted apps, and network
+   protection. Full details of what Defender found are in Windows Security > Virus & threat
+   protection > Protection history. FierSec doesn't replace Defender; it adds a layer in front.
+
+6. Updates: the app checks GitHub for new versions and shows "Update to x.y". Ask FierSec updates
+   the same way from its own window.
+
+7. Ask FierSec (this assistant) is an optional add-on. It runs a small AI model on this PC, so
+   questions and logs never leave the PC. It only reads FierSec's logs and Defender's history. It
+   can't change any setting, unblock sites or run anything. It can be wrong, so for anything
+   important check the AdGuard Home panel or Windows Security. Remove it in Settings > Apps.

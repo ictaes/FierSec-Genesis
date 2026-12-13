@@ -26,6 +26,14 @@ foreach ($folder in "Programs", "Programs\StartUp") {
     Remove-Item (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\$folder\FierSec Genesis.lnk") -ErrorAction SilentlyContinue
 }
 
+# Ask FierSec add-on (optional), which lives inside the FierSec folder.
+Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe' OR Name = 'llama-server.exe'" |
+    Where-Object { $_.CommandLine -like "*FierSec\Assistant\*" -or $_.ExecutablePath -like "*FierSec\Assistant\*" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Remove-Item (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\Ask FierSec.lnk") -ErrorAction SilentlyContinue
+Remove-Item "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AskFierSec" -Recurse -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $env:LOCALAPPDATA "FierSec\Assistant") -Recurse -Force -ErrorAction SilentlyContinue
+
 # VPN
 $WgExe = Join-Path $env:ProgramFiles "WireGuard\wireguard.exe"
 if ((Get-Service "WireGuardTunnel`$FierSec" -ErrorAction SilentlyContinue) -and (Test-Path $WgExe)) {
