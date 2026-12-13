@@ -47,7 +47,7 @@ Set-Content (Join-Path $VpnDir "FierSec.conf") $conf -NoNewline
 
 @{ TrustedWifi = $TrustedWifi; AlwaysOn = [bool]$AlwaysOn } | ConvertTo-Json |
     Set-Content (Join-Path $VpnDir "vpn-settings.json")
-Copy-Item (Join-Path $PSScriptRoot "vpn-auto.ps1") $VpnDir -Force
+Copy-Item (Join-Path $PSScriptRoot "vpn-auto.ps1"), (Join-Path $PSScriptRoot "vpn-split.ps1") $VpnDir -Force
 
 $auto = Join-Path $VpnDir "vpn-auto.ps1"
 Register-FierSecTask "VPN auto-connect" $auto 5

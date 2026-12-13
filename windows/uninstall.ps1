@@ -34,12 +34,17 @@ Remove-Item (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\A
 Remove-Item "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\AskFierSec" -Recurse -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $env:LOCALAPPDATA "FierSec\Assistant") -Recurse -Force -ErrorAction SilentlyContinue
 
+# "Check with FierSec" in Explorer's right-click menu
+try { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree('SOFTWARE\Classes\*\shell\FierSecCheck', $false) } catch { }
+
 # VPN
 $WgExe = Join-Path $env:ProgramFiles "WireGuard\wireguard.exe"
 if ((Get-Service "WireGuardTunnel`$FierSec" -ErrorAction SilentlyContinue) -and (Test-Path $WgExe)) {
     Say "Turning off the FierSec VPN"
     & $WgExe /uninstalltunnelservice FierSec
 }
+# Split tunneling's kill switch (vpn-split.ps1), now that the tunnel is off.
+Remove-NetFirewallRule -Group "FierSec VPN" -ErrorAction SilentlyContinue
 
 # DNS, so the PC keeps working even if the rest fails.
 Say "Restoring DNS settings"

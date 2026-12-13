@@ -75,6 +75,66 @@ Windows (UAC) prompt. If Tamper Protection or a work policy manages
 Defender, the app says so and you change it in Windows Security instead.
 It warns you if Defender's real-time protection gets turned off.
 
+## Security checkup
+
+The **Security checkup** card gives this PC one score out of 100 and a
+grade (Excellent, Good, Needs work, At risk). **Open checkup** lists every
+check, worst first, each with a plain-words reason and, where it's safe, a
+button that fixes it or opens the right Windows page.
+
+| Area | What it checks |
+| --- | --- |
+| Windows | This Windows version still gets security updates; updates installed in the last 40 days, not paused, no restart pending; Secure Boot; memory integrity |
+| Protection | Windows Firewall on for every network; Defender real-time protection, definitions under 3 days old, Tamper Protection, potentially unwanted app blocking, network protection; SmartScreen; BitLocker or device encryption on the system drive |
+| Risky settings | User Account Control at the Windows default or stricter; Remote Desktop off; old SMBv1 file sharing off; Guest account off; Remote Assistance off; file extensions shown; AutoPlay off |
+
+Each check counts by how much it matters (Defender, firewall and updates
+the most). A warning counts half; checks that don't apply to this PC, such
+as BitLocker on Windows Home without device encryption, aren't counted.
+
+**Fix N now** makes every safe change in one go, behind a single Windows
+(UAC) prompt, through the small helper `checkup-fix.ps1`. It leaves out
+changes that might break something you use: turning off Remote Desktop or
+SMBv1 asks about each one, and things only you can change (Tamper
+Protection, BitLocker, Secure Boot, memory integrity, installing updates)
+open the right Windows page instead. Showing file extensions and turning
+off AutoPlay only change your own account, so they need no prompt.
+
+The checkup runs shortly after the app starts and every 6 hours. If
+something that passed before now fails (for example the firewall was
+turned off), the app tells you. The latest result and a short score
+history are kept in `%APPDATA%\FierSec\checkup.json`.
+
+## Weekly report
+
+Once a week FierSec pops up a notice with a short summary. Click it, or
+**Weekly report** in the window or the tray menu, to see:
+
+- **Ad and malware blocking:** how many lookups were blocked, split into
+  ads and trackers, malware and phishing, and adult sites, the most blocked
+  domains, and how long blocking was off, paused or on normal DNS
+- **Microsoft Defender:** threats found and whether they were dealt with,
+  scans that finished, last full scan, how fresh the virus definitions are,
+  and whether real-time protection is on
+- **VPN:** how long it was connected (and what share of the time), how
+  many times, and how often it dropped without you asking
+- **Fixed and alerts:** things FierSec fixed or noticed, like the blocking
+  service being restarted, a Defender protection turned on, or FierSec
+  being updated
+
+The drop-down at the top switches between the last 7 days up to now and
+the last 12 saved weekly reports.
+
+It all stays on your PC, in `%LOCALAPPDATA%\FierSec\report`. AdGuard Home
+only keeps 24 hours of stats, so the app saves its hourly numbers every
+10 minutes and adds them up. That means days when the PC was off or the
+app wasn't running are missing, and the report says so. Data older than
+35 days is deleted.
+
+For developers: other parts of the app can add to the report with
+`Add-ReportEvent "fixed" "..."` (or `"problem"`), or add a whole section
+with `Register-ReportSection`. See the top of `gui/report.ps1`.
+
 ## Updates
 
 When a new version is out, the app shows a notification and a green
@@ -90,6 +150,34 @@ download against the SHA-256 published with it before running it.
 For maintainers: bump `windows/VERSION` in a pull request. When it's
 merged to main, GitHub Actions builds the installer and publishes the
 release.
+
+## Check a file
+
+Not sure about a download? Right-click it in Explorer and choose
+**Check with FierSec** (on Windows 11, it's under **Show more options**).
+You can also drop a file on the FierSec window, or use **Check a file...**
+in the tray menu or the Defender card's **More** menu.
+
+Two checks run at once, and the window sums them up in one verdict:
+
+- **Microsoft Defender** scans the file on this PC. Nothing is sent
+  anywhere, and it works with no setup.
+- **VirusTotal** says what 70+ antivirus engines think of the file. Only
+  the file's SHA-256 fingerprint is sent, never the file itself.
+
+VirusTotal needs your own free API key: sign up at
+[virustotal.com](https://www.virustotal.com/gui/join-us) and copy the key
+from your profile menu (**API key**). FierSec asks for it the first time
+and keeps it encrypted with your Windows account (DPAPI) in
+`%APPDATA%\FierSec\virustotal.json`. Skip it and you still get the
+Defender scan; add it later with **VirusTotal key** in the checker window.
+Free keys allow 4 checks a minute and 500 a day, for personal use.
+
+If VirusTotal has never seen a file, you can choose **Upload...**. It
+warns you first, because VirusTotal keeps uploaded files and its paying
+customers can download them: only upload programs and installers, never
+documents, photos or anything personal. FierSec sends the file under a
+neutral name, so your file name isn't shared. Files up to 650 MB.
 
 ## Ask FierSec (optional add-on)
 
@@ -107,6 +195,10 @@ instead, put its name in **Settings**.
 If auto-connect is set up, your click wins until the PC joins a different
 network. Then auto-connect takes over again. Disconnecting asks first,
 because on public Wi-Fi it leaves your browsing visible to that network.
+
+**VPN rules** lets chosen sites skip the VPN (split tunneling). It needs
+the automatic setup from `setup-vpn.ps1`; see
+[windows-local.md](windows-local.md#letting-some-sites-skip-the-vpn-split-tunneling).
 
 Connecting or disconnecting shows a Windows (UAC) prompt, because only
 Administrators may change WireGuard tunnels. The app itself always runs as
