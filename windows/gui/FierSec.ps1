@@ -647,7 +647,15 @@ function Invoke-GitHub([string]$url) {
 }
 
 function Get-LatestRelease {
-    $r = Invoke-GitHub "https://api.github.com/repos/$UpdateRepo/releases/latest" | ConvertFrom-Json
+    try {
+        $r = Invoke-GitHub "https://api.github.com/repos/$UpdateRepo/releases/latest" | ConvertFrom-Json
+    } catch {
+        # 404 = nothing published yet, which just means there's no update.
+        $ex = $_.Exception
+        while ($ex -and -not ($ex -is [Net.WebException])) { $ex = $ex.InnerException }
+        if ($ex -and $ex.Response -and [int]$ex.Response.StatusCode -eq 404) { return $null }
+        throw
+    }
     $exe = $r.assets | Where-Object { $_.name -eq "FierSecGenesis-Setup.exe" } | Select-Object -First 1
     $sha = $r.assets | Where-Object { $_.name -eq "FierSecGenesis-Setup.exe.sha256" } | Select-Object -First 1
     if (-not $exe -or -not $sha) { return $null }
