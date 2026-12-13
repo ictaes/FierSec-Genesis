@@ -2,7 +2,8 @@
 .SYNOPSIS
   FierSec Genesis tray app. Shows whether ad and malware blocking is on,
   lets you turn it off or pause it, shows what was blocked, and connects or
-  disconnects the WireGuard VPN.
+  disconnects the WireGuard VPN. Also shows which apps are online and
+  blocks any of them with Windows Firewall (see firewall.ps1).
 
   Runs as your normal user. Actions that need Administrator rights (VPN on
   or off, starting the blocking service) go through a UAC prompt.
@@ -284,6 +285,9 @@ function Set-DarkTitleBar($f) {
     })
 }
 
+# Per-app firewall and new-app alerts live in their own file.
+. (Join-Path $PSScriptRoot "firewall.ps1")
+
 # ---------- Window ----------
 $W = 400            # client width; everything below is laid out at 100% scale
 $M = 16             # outer margin
@@ -406,8 +410,11 @@ foreach ($k in $DefSwitches.Keys) {
 $miDefHistory = $defMenu.Items.Add("Show threat history")
 $miDefOpen = $defMenu.Items.Add("Open Windows Security")
 
+# Apps and firewall card (firewall.ps1).
+$y = $y + 118 + 12
+$y = $y + (Add-FirewallCard $form $M $y $CW) + 10
+
 # Footer.
-$y = $y + 118 + 10
 $lnkSettings = Add-Link $form $M $y 64 20 "Settings"
 $lnkUpdate = Add-Link $form ($M + 70) $y 150 20 "Check for updates"
 $lblUpdated = Add-Label $form ($M + 224) $y ($CW - 224) 20 "" $fontSmall $C.Muted
@@ -441,6 +448,7 @@ $miScan   = $menu.Items.Add("Quick scan with Defender")
 [void]$menu.Items.Add("-")
 $miPanel  = $menu.Items.Add("Open AdGuard Home panel")
 $miExit   = $menu.Items.Add("Exit")
+Add-FirewallMenu $menu $miScan
 $tray.ContextMenuStrip = $menu
 
 # ---------- State ----------
@@ -1071,6 +1079,7 @@ $timer.Add_Tick({
     # Status every few seconds; stats every 30 seconds, and only while the window is open.
     $withStats = $form.Visible -and ($script:Tick % 10 -eq 0)
     Refresh-All -WithStats:$withStats
+    Update-Firewall
     # Look for a new version shortly after start, then every 12 hours.
     if ($script:Tick % 14400 -eq 5) { Check-Updates }
 })
@@ -1086,10 +1095,12 @@ $showTimer.Add_Tick({ if (-not $script:InDialog -and $script:ShowSignal.WaitOne(
 
 if (-not $script:Settings.Password) { Show-Settings }
 if ($Background) { Refresh-All -WithStats } else { Show-Main }
+Start-FirewallMonitor
 $timer.Start()
 $showTimer.Start()
 $ctx = New-Object System.Windows.Forms.ApplicationContext
 [System.Windows.Forms.Application]::Run($ctx)
 $timer.Stop()
+Stop-FirewallMonitor
 $tray.Dispose()
 $script:Mutex.ReleaseMutex()

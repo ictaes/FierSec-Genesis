@@ -19,6 +19,8 @@ From the window or the tray menu you can:
   lookups in the last 24 hours, plus the five most blocked domains
 - connect and disconnect the WireGuard VPN
 - open the AdGuard Home panel
+- see which apps are online and block any of them, with an alert the
+  first time a new app connects
 
 If the blocking service stops, or the VPN drops without you asking, it
 pops up a warning.
@@ -74,6 +76,40 @@ Scans run as you, with no prompt. Changing those protections shows a
 Windows (UAC) prompt. If Tamper Protection or a work policy manages
 Defender, the app says so and you change it in Windows Security instead.
 It warns you if Defender's real-time protection gets turned off.
+
+## Apps and firewall
+
+The **Apps and firewall** card shows how many apps are online, how many
+you've blocked, and any new ones waiting for you. Click **Apps** (or
+**Apps using the internet...** in the tray menu) to see every app with an
+internet connection right now: its name, who signed it, how many
+connections it has and the addresses it's talking to.
+
+- **Block** stops the app reaching the network, in and out, with a
+  Windows Firewall rule. If it's running, FierSec offers to close it,
+  because connections it already had open can carry on until it restarts.
+- **Allow** (or **Unblock**) marks it as fine, or removes the block.
+- **Unblock all** removes every block FierSec made.
+
+Each block or unblock asks Windows for permission. The rules are in the
+group *FierSec Apps* in Windows Defender Firewall > Advanced settings, and
+the uninstaller removes them. Pausing blocking doesn't lift them. FierSec
+won't block parts of Windows, Defender, AdGuard Home or WireGuard, since
+that would cut off your internet or your protection. If Windows Firewall
+is off, the card turns red and offers to turn it back on, because blocks
+don't work without it.
+
+**New-app alerts.** The first time an app FierSec hasn't seen goes online,
+a small pop-up in the corner says who made it (or that it isn't signed) and
+asks **Block**, **Allow** or **Decide later**. It doesn't take the keyboard,
+so a key you were typing can't press a button. On the first start, apps
+already online are noted quietly. Unanswered alerts stay marked *New* in
+the Apps window. Turn alerts off there with the checkbox.
+
+Limits: FierSec checks every 5 seconds, so a program that connects for
+only a moment can be missed, and the alert comes after the program has
+already connected. It watches TCP connections, which nearly every app
+uses. Your choices are saved in `%APPDATA%\FierSec\apps.json`.
 
 ## Updates
 
