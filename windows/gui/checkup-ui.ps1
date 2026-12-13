@@ -86,6 +86,9 @@ function Invoke-Checkup([switch]$Background) {
     if ($Background) {
         if ($before) {
             $new = @($r.Checks | Where-Object { $_.Status -eq "fail" -and $_.Id -notin @($before.Fails) })
+            if (Get-Command Add-ReportEvent -ErrorAction SilentlyContinue) {
+                foreach ($n in $new) { try { Add-ReportEvent "problem" "Security checkup: $($n.Title) stopped passing" } catch { } }
+            }
             if ($new.Count -eq 1) { Notify "Security checkup: '$($new[0].Title)' isn't true any more. Open FierSec to fix it." }
             elseif ($new.Count -gt 1) { Notify "Security checkup found $($new.Count) new problems. Open FierSec to fix them." }
         } elseif ($fails.Count -gt 0) {
@@ -146,6 +149,12 @@ function Invoke-CheckupFixes($checks) {
         $code = Invoke-CheckupAdmin $admin
         if ($code -eq -1) { return $false }
         if ($code -ne 0) { $problems += "some changes (details in $env:ProgramData\FierSec\checkup-fix.log)" }
+    }
+    # Tell the weekly report what was fixed (if it's there).
+    if ($problems.Count -eq 0 -and (Get-Command Add-ReportEvent -ErrorAction SilentlyContinue)) {
+        foreach ($chk in $checks) {
+            if ($chk.Fix -and $chk.Fix.Kind -in "admin", "user") { try { Add-ReportEvent "fixed" "Security checkup: $($chk.Title)" } catch { } }
+        }
     }
     if ($problems.Count -gt 0) {
         [void][System.Windows.Forms.MessageBox]::Show("Windows didn't accept: $($problems -join ', ').`n`nA policy, Tamper Protection or another security app may be managing that setting.", $AppName, "OK", "Warning")
