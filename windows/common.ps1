@@ -58,3 +58,44 @@ function Register-FierSecTask([string]$name, [string]$script, [int]$repeatMinute
 "@
     Register-ScheduledTask -TaskName $name -TaskPath "\FierSec\" -Xml $xml -Force | Out-Null
 }
+
+# ---------- Blocklists ----------
+# HaGeZi Multi Pro covers ads and trackers on its own (HaGeZi advises one
+# Multi tier, not several overlapping lists). Threat Intelligence Feeds adds
+# malware, phishing and scam domains. The Medium version covers active
+# threats in about 1 GB of RAM; the full list needs about 2 GB.
+$DefaultBlocklists = [ordered]@{
+    "HaGeZi Pro"                 = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.txt"
+    "HaGeZi Threat Intelligence" = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.medium.txt"
+    # Blocks other encrypted DNS servers, so apps can't skip FierSec.
+    "HaGeZi Encrypted DNS"       = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/doh.txt"
+}
+# Older defaults that HaGeZi Pro now covers. Removed on update so the same
+# domains aren't loaded twice. They can be added back in the panel.
+$RetiredBlocklists = @(
+    "https://big.oisd.nl"
+    "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt"   # full TIF, replaced by the Medium version
+    "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt"   # AdGuard DNS filter
+    "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt"    # its older address
+)
+
+# Adds any missing default blocklist and removes the retired ones.
+# $Invoke is a scriptblock taking (method, path, body) that calls the
+# AdGuard Home API. Returns the number of changes made.
+function Sync-Blocklists([scriptblock]$Invoke) {
+    $status = & $Invoke "Get" "filtering/status" $null
+    $have = @($status.filters | ForEach-Object { $_.url })
+    $changes = 0
+    foreach ($name in $DefaultBlocklists.Keys) {
+        $url = $DefaultBlocklists[$name]
+        if ($have -contains $url) { continue }
+        try { & $Invoke "Post" "filtering/add_url" @{ name = $name; url = $url; whitelist = $false } | Out-Null; $changes++ }
+        catch { Write-Warning "Could not add blocklist '$name'. Add it later in the panel." }
+    }
+    foreach ($url in $RetiredBlocklists) {
+        if ($have -notcontains $url) { continue }
+        try { & $Invoke "Post" "filtering/remove_url" @{ url = $url; whitelist = $false } | Out-Null; $changes++ }
+        catch { Write-Warning "Could not remove the old blocklist $url." }
+    }
+    return $changes
+}

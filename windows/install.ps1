@@ -33,14 +33,6 @@ $Exe        = Join-Path $InstallDir "AdGuardHome.exe"
 $Config     = Join-Path $InstallDir "AdGuardHome.yaml"
 $Panel      = "http://127.0.0.1:$PanelPort"
 
-$Blocklists = [ordered]@{
-    "OISD Big"                   = "https://big.oisd.nl"
-    "HaGeZi Pro"                 = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.txt"
-    "HaGeZi Threat Intelligence" = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt"
-    # Blocks other encrypted DNS servers, so apps can't skip FierSec.
-    "HaGeZi Encrypted DNS"       = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/doh.txt"
-}
-
 # Turns off each browser's own secure DNS, which would skip FierSec.
 $BrowserPolicies = @(
     @{ Key = "HKLM:\SOFTWARE\Policies\Google\Chrome";          Name = "DnsOverHttpsMode"; Value = "off"; Type = "String" }
@@ -148,15 +140,15 @@ Wait-Http "$Panel/"
 
 $auth = @{ Authorization = "Basic " + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("${AdminUser}:${AdminPassword}")) }
 function Api($method, $path, $body) {
-    Invoke-RestMethod "$Panel/control/$path" -Method $method -Headers $auth -ContentType "application/json" -Body ($body | ConvertTo-Json -Depth 5) | Out-Null
+    $json = if ($null -ne $body) { $body | ConvertTo-Json -Depth 5 } else { $null }
+    Invoke-RestMethod "$Panel/control/$path" -Method $method -Headers $auth -ContentType "application/json" -Body $json
 }
 
-Api Post "dns_config" @{ upstream_dns = $UpstreamDns; bootstrap_dns = $BootstrapDns }
-Api Put  "safebrowsing" @{ enabled = $true }   # malware and phishing protection
-foreach ($name in $Blocklists.Keys) {
-    try { Api Post "filtering/add_url" @{ name = $name; url = $Blocklists[$name]; whitelist = $false } }
-    catch { Write-Warning "Could not add blocklist '$name'. Add it later in the panel." }
-}
+Api Post "dns_config" @{ upstream_dns = $UpstreamDns; bootstrap_dns = $BootstrapDns } | Out-Null
+Api Put  "safebrowsing" @{ enabled = $true } | Out-Null   # malware and phishing protection
+# AdGuard Home starts with its own AdGuard DNS filter; this swaps it for
+# FierSec's lists (see $DefaultBlocklists in common.ps1).
+Sync-Blocklists { param($m, $p, $b) Api $m $p $b } | Out-Null
 
 # ---------- Stop apps skipping the filter ----------
 Say "Turning off browsers' own secure DNS"
