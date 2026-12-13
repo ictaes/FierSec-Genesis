@@ -179,6 +179,25 @@ customers can download them: only upload programs and installers, never
 documents, photos or anything personal. FierSec sends the file under a
 neutral name, so your file name isn't shared. Files up to 650 MB.
 
+## Open in Windows Sandbox
+
+Want to try a program you aren't sure about? Right-click it and choose
+**Open in Windows Sandbox** (on Windows 11, under **Show more options**).
+It opens in a throwaway Windows desktop, and everything it did is erased
+when you close that window.
+
+FierSec sets the sandbox up to be careful:
+
+- it gets a read-only copy of that one file, and none of your other files
+- no internet inside, unless you tick **Allow internet** first (some
+  installers need it, but malware could then reach your home network)
+- clipboard, printers, microphone, camera and graphics acceleration are off
+
+Windows Sandbox comes with Windows Pro, Enterprise and Education, not
+Home, so the menu entry only appears on those. If it's turned off,
+FierSec offers to turn it on (a Windows prompt, then a restart). Windows
+runs one sandbox at a time.
+
 ## Ask FierSec (optional add-on)
 
 If you install the separate **Ask FierSec** add-on, an **Ask FierSec**

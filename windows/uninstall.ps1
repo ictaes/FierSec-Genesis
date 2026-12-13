@@ -36,6 +36,7 @@ Remove-Item (Join-Path $env:LOCALAPPDATA "FierSec\Assistant") -Recurse -Force -E
 
 # "Check with FierSec" in Explorer's right-click menu
 try { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree('SOFTWARE\Classes\*\shell\FierSecCheck', $false) } catch { }
+try { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree('SOFTWARE\Classes\*\shell\FierSecSandbox', $false) } catch { }
 
 # VPN
 $WgExe = Join-Path $env:ProgramFiles "WireGuard\wireguard.exe"
