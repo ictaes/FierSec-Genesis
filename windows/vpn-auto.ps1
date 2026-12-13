@@ -6,7 +6,6 @@
 $ErrorActionPreference = "Continue"
 $Dir      = Split-Path -Parent $MyInvocation.MyCommand.Path
 $Settings = Get-Content (Join-Path $Dir "vpn-settings.json") -Raw | ConvertFrom-Json
-$Conf     = Join-Path $Dir "FierSec.conf"
 $WgExe    = Join-Path $env:ProgramFiles "WireGuard\wireguard.exe"
 $Log      = Join-Path $Dir "vpn.log"
 $Tunnel   = "FierSec"
@@ -44,16 +43,21 @@ if (Test-Path $Manual) {
     }
     $key = (@($names) | Sort-Object) -join "|"
     $m = Get-Content $Manual -Raw | ConvertFrom-Json
-    if ($m.Network -eq $key) { return }
-    Remove-Item $Manual -Force
-    Log "Network changed, VPN back to automatic (was turned $($m.Mode) by hand)"
+    if ($m.Network -eq $key) {
+        $needVpn = ($m.Mode -eq "on")
+        # Turned on by hand under another tunnel name: leave it alone.
+        if ($needVpn -and -not (Get-Service "WireGuardTunnel`$$Tunnel" -ErrorAction SilentlyContinue)) { return }
+    } else {
+        Remove-Item $Manual -Force
+        Log "Network changed, VPN back to automatic (was turned $($m.Mode) by hand)"
+    }
 }
 
 $running = Get-Service "WireGuardTunnel`$$Tunnel" -ErrorAction SilentlyContinue
-if ($needVpn -and -not $running) {
-    Log "Untrusted network, turning VPN on"
-    & $WgExe /installtunnelservice $Conf
-} elseif (-not $needVpn -and $running) {
-    Log "Trusted network, turning VPN off"
-    & $WgExe /uninstalltunnelservice $Tunnel
-}
+if ($needVpn -and -not $running) { Log "Untrusted network, turning VPN on" }
+elseif (-not $needVpn -and $running) { Log "Trusted network, turning VPN off" }
+
+# Turns the tunnel on or off, and with split tunneling on, keeps the list of
+# what skips the VPN up to date (see vpn-split.ps1).
+. (Join-Path $Dir "vpn-split.ps1")
+[void](Sync-FierSecVpn $Dir $Tunnel $WgExe $needVpn)

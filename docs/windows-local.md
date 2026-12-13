@@ -63,6 +63,36 @@ While the VPN is on, WireGuard's kill switch blocks anything that tries to
 go around the tunnel, and your PC keeps using its own FierSec filter. Use
 `-AlwaysOn` instead of `-TrustedWifi` to keep it on everywhere.
 
+### Letting some sites skip the VPN (split tunneling)
+
+In the FierSec app, click **VPN rules** on the VPN card, tick *Let some
+sites skip the VPN* and list them, one per line: a site name
+(`mybank.com`, which also covers `www.mybank.com`), an IP address, or a
+network like `203.0.113.0/24`. You can also let devices on your local
+network (printers, TVs) skip it.
+
+How it stays safe:
+
+- WireGuard for Windows only has a kill switch when *everything* goes
+  through the tunnel, so FierSec adds its own in Windows Firewall (rules in
+  the group *FierSec VPN*). Anything that isn't using the tunnel is blocked
+  unless it goes to a listed site, the VPN server, or the DHCP server (for
+  getting an address only).
+- The rules go in before the tunnel starts and stay until it stops, so
+  nothing leaks while it reconnects.
+- If Windows Firewall is off, or the VPN server can't be looked up,
+  FierSec uses the normal full VPN instead and says so.
+- DNS still goes to FierSec's own filter, so listed sites are still
+  ad- and malware-filtered.
+
+Limits: site names are turned into IP addresses when the VPN connects, on
+each network change, and every 5 minutes (new addresses reconnect the
+tunnel for a moment). This works well for sites with fixed addresses, like
+a bank, work or game server. Big sites that load from many other domains
+or CDNs may only partly skip the VPN. Choosing *apps* that skip the VPN
+isn't supported: WireGuard for Windows routes by address only, and doing it
+per app needs a signed network driver.
+
 A network is recognized by its name, so a fake hotspot using your home
 Wi-Fi's name would be treated as trusted. FierSec's encrypted DNS still
 protects your lookups in that case.
