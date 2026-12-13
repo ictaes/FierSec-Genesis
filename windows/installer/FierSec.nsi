@@ -42,7 +42,7 @@ VIAddVersionKey "LegalCopyright" "FierSec Genesis"
 !define MUI_UNICON "${STAGE}\gui\fiersec.ico"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "Install ${NAME}"
-!define MUI_WELCOMEPAGE_TEXT "FierSec blocks ads, trackers, malware and phishing sites for every app on this PC, using AdGuard Home running on this PC.$\r$\n$\r$\nSetup downloads AdGuard Home from GitHub (checked against its published checksum), points Windows DNS at it, and adds the FierSec app next to your clock.$\r$\n$\r$\nYou can remove everything later from Settings > Apps."
+!define MUI_WELCOMEPAGE_TEXT "FierSec blocks ads, trackers, malware and phishing sites for every app on this PC, using AdGuard Home running on this PC.$\r$\n$\r$\nSetup installs AdGuard Home (included, checked against its published checksum), points Windows DNS at it, and adds the FierSec app next to your clock.$\r$\n$\r$\nYou can remove everything later from Settings > Apps."
 !define MUI_COMPONENTSPAGE_NODESC
 !define MUI_FINISHPAGE_TITLE "FierSec is installed"
 !define MUI_FINISHPAGE_TEXT "Look for the green shield next to your clock (you may need to click the ^ arrow). Click it to see what's being blocked.$\r$\n$\r$\nTo use the VPN on public Wi-Fi, see docs\windows-local.md in the FierSec repo."
@@ -67,6 +67,8 @@ Section "FierSec blocking and app" SecMain
   SectionIn RO
   SetOutPath "$INSTDIR"
   File "${STAGE}\*.ps1"
+  SetOutPath "$INSTDIR\packages"
+  File "${STAGE}\packages\*"
   SetOutPath "$INSTDIR\gui"
   File "${STAGE}\gui\*.ps1"
   File "${STAGE}\gui\fiersec.ico"

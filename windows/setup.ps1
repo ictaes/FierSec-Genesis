@@ -45,7 +45,7 @@ try {
         [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
         $password = [Convert]::ToBase64String($bytes)
 
-        & (Join-Path $PSScriptRoot "install.ps1") -AdminPassword $password
+        & (Join-Path $PSScriptRoot "install.ps1") -AdminPassword $password -PackageDir (Join-Path $PSScriptRoot "packages")
 
         # Save it for the tray app, encrypted for the Windows account that
         # ran the installer (the same format the app writes).

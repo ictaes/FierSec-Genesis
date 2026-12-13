@@ -17,7 +17,10 @@ param(
     # Upstreams are given by IP so AdGuard Home never needs plain DNS,
     # which lets the firewall block all plain DNS leaving this PC.
     [string[]]$UpstreamDns = @("https://9.9.9.9/dns-query", "https://1.1.1.1/dns-query"),
-    [string[]]$BootstrapDns = @("9.9.9.9", "1.1.1.1")
+    [string[]]$BootstrapDns = @("9.9.9.9", "1.1.1.1"),
+    # Folder with AdGuardHome_windows_<arch>.zip and checksums.txt, as the
+    # installer bundles them. Empty = download from GitHub.
+    [string]$PackageDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -66,10 +69,27 @@ $file = "AdGuardHome_windows_$arch.zip"
 $base = "https://github.com/AdguardTeam/AdGuardHome/releases/download/$Version"
 $tmp  = Join-Path $env:TEMP "fiersec-$([guid]::NewGuid())"
 New-Item -ItemType Directory -Path $tmp | Out-Null
+# A few tries, since a lookup or download can fail once on a flaky network.
+function Get-WithRetry([string]$url, [string]$outFile) {
+    for ($i = 1; ; $i++) {
+        try { Invoke-WebRequest $url -OutFile $outFile -UseBasicParsing; return }
+        catch {
+            if ($i -ge 3) { throw "Couldn't download $url ($($_.Exception.Message)). Check the internet connection and try again." }
+            Start-Sleep -Seconds (3 * $i)
+        }
+    }
+}
 try {
-    Say "Downloading AdGuard Home $Version ($arch)"
-    Invoke-WebRequest "$base/$file" -OutFile "$tmp\$file" -UseBasicParsing
-    $sums = (Invoke-WebRequest "$base/checksums.txt" -UseBasicParsing).Content
+    if ($PackageDir -and (Test-Path (Join-Path $PackageDir $file))) {
+        Say "Using the AdGuard Home $Version ($arch) bundled with the installer"
+        Copy-Item (Join-Path $PackageDir $file) "$tmp\$file"
+        $sums = Get-Content (Join-Path $PackageDir "checksums.txt") -Raw
+    } else {
+        Say "Downloading AdGuard Home $Version ($arch)"
+        Get-WithRetry "$base/$file" "$tmp\$file"
+        Get-WithRetry "$base/checksums.txt" "$tmp\checksums.txt"
+        $sums = Get-Content "$tmp\checksums.txt" -Raw
+    }
     $line = ($sums -split "`n") | Where-Object { $_ -match "\./$([regex]::Escape($file))\s*$" } | Select-Object -First 1
     if (-not $line) { throw "No checksum published for $file" }
     $expected = ($line -split "\s+")[0].ToLower()
