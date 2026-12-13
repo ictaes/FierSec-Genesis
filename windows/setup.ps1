@@ -21,6 +21,32 @@ function Write-Result([string]$status, [string]$detail) {
     if ($ResultFile) { Set-Content -Path $ResultFile -Value @($status, $detail) -Encoding ASCII }
 }
 
+# Brings an existing install's blocklists up to the current defaults, using
+# the panel password the tray app saved. The password is encrypted for the
+# Windows account that installed FierSec, so this is skipped (with a note)
+# when a different account runs the update. Never fails the update.
+function Update-Blocklists {
+    try {
+        $gui = Join-Path $env:APPDATA "FierSec\gui.json"
+        if (-not (Test-Path $gui)) { Say "Skipping the blocklist update: no saved panel login for this account"; return }
+        $saved = Get-Content $gui -Raw | ConvertFrom-Json
+        if (-not $saved.Password) { Say "Skipping the blocklist update: no saved panel password"; return }
+        $secure = ConvertTo-SecureString $saved.Password
+        $pass = [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+        $panel = if ($saved.Panel) { $saved.Panel.TrimEnd("/") } else { "http://127.0.0.1:3080" }
+        $user = if ($saved.User) { $saved.User } else { "admin" }
+        $auth = @{ Authorization = "Basic " + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("${user}:${pass}")) }
+        $changes = Sync-Blocklists {
+            param($m, $p, $b)
+            $json = if ($null -ne $b) { $b | ConvertTo-Json -Depth 5 } else { $null }
+            Invoke-RestMethod "$panel/control/$p" -Method $m -Headers $auth -ContentType "application/json" -Body $json -TimeoutSec 30
+        }
+        Say "Blocklists checked ($changes changed)"
+    } catch {
+        Write-Warning "Couldn't update the blocklists: $($_.Exception.Message). Change them in the panel under Filters > DNS blocklists."
+    }
+}
+
 try {
     . (Join-Path $PSScriptRoot "common.ps1")
     Assert-Admin
@@ -51,6 +77,7 @@ try {
         if (Test-Path (Join-Path $vpnDir "vpn-auto.ps1")) {
             Copy-Item (Join-Path $PSScriptRoot "vpn-auto.ps1"), (Join-Path $PSScriptRoot "vpn-split.ps1") $vpnDir -Force
         }
+        Update-Blocklists
     }
 
     Say "Installing the FierSec app"

@@ -1,8 +1,10 @@
 # Managing ad blocking
 
 AdGuard Home is set up automatically on first start: your admin login,
-encrypted upstream DNS (Quad9 and Cloudflare over HTTPS), and the
-AdGuard DNS filter, OISD Big and HaGeZi Pro blocklists.
+encrypted upstream DNS (Quad9 and Cloudflare over HTTPS), and HaGeZi's
+blocklists: Multi Pro (ads and trackers), Threat Intelligence Feeds (malware,
+phishing and scams) and Encrypted DNS (stops apps skipping the filter). The
+Threat Intelligence list is the Medium version, which needs about 1 GB of RAM.
 
 Open the panel at **http://10.13.13.1** while connected to the VPN. It isn't
 reachable from the internet.
