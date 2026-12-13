@@ -6,7 +6,8 @@
   blocks any of them with Windows Firewall (see firewall.ps1).
 
   Runs as your normal user. Actions that need Administrator rights (VPN on
-  or off, starting the blocking service) go through a UAC prompt.
+  or off, starting the blocking service, security checkup fixes) go through
+  a UAC prompt.
 
   Started by the shortcuts that install-gui.ps1 creates. To run it by hand:
     powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File .\FierSec.ps1
@@ -285,6 +286,9 @@ function Set-DarkTitleBar($f) {
     })
 }
 
+# ---------- Security checkup (checks in checkup.ps1, its window in checkup-ui.ps1) ----------
+. (Join-Path $PSScriptRoot "checkup.ps1")
+. (Join-Path $PSScriptRoot "checkup-ui.ps1")
 # Per-app firewall and new-app alerts live in their own file.
 . (Join-Path $PSScriptRoot "firewall.ps1")
 
@@ -336,7 +340,9 @@ foreach ($label in $PauseChoices.Keys) {
 # Stats card.
 $y = $y + 72
 $stats = Add-Card $form $M $y $CW 254
-$lblPeriod = Add-Label $stats 16 12 ($CW - 32) 20 "LAST 24 HOURS" $fontSmall $C.Muted
+$lblPeriod = Add-Label $stats 16 12 ($CW - 140) 20 "LAST 24 HOURS" $fontSmall $C.Muted
+$lnkReport = Add-Link $stats ($CW - 124) 10 108 20 "Weekly report"
+$lnkReport.TextAlign = "TopRight"
 $tileW = [int](($CW - 32) / 3)
 $Tiles = @{}
 $i = 0
@@ -375,7 +381,8 @@ $y = $y + 254 + 12
 $vpn = Add-Card $form $M $y $CW 76
 $dotVpn = Add-Dot $vpn 16 21
 $lblVpn = Add-Label $vpn 34 14 180 24 "VPN" $fontHead $C.Text
-$lblTunnel = Add-Label $vpn 34 40 200 20 "" $fontSmall $C.Muted
+$lblTunnel = Add-Label $vpn 34 40 100 20 "" $fontSmall $C.Muted
+$lnkSplit = Add-Link $vpn 136 39 96 20 "VPN rules"
 $btnVpn = Add-Button $vpn ($CW - 132) 21 116 34 "Connect" $true
 
 # Microsoft Defender card.
@@ -391,6 +398,7 @@ $btnFull  = Add-Button $def (16 + $dbw + 8) 80 $dbw 30 "Full scan"
 $btnDefMore = Add-Button $def (16 + 2 * ($dbw + 8)) 80 $dbw 30 "More  $([char]0x25BE)"
 
 $defMenu = New-Object System.Windows.Forms.ContextMenuStrip
+$miDefCheck = $defMenu.Items.Add("Check a file (Defender + VirusTotal)...")
 $miDefUpdate = $defMenu.Items.Add("Update virus definitions")
 [void]$defMenu.Items.Add("-")
 $DefSwitches = [ordered]@{
@@ -410,8 +418,12 @@ foreach ($k in $DefSwitches.Keys) {
 $miDefHistory = $defMenu.Items.Add("Show threat history")
 $miDefOpen = $defMenu.Items.Add("Open Windows Security")
 
-# Apps and firewall card (firewall.ps1).
+# Security checkup card.
 $y = $y + 118 + 12
+$checkupCard = Add-CheckupCard $form $M $y $CW
+$y = $y + $checkupCard.Height + 12
+
+# Apps and firewall card (firewall.ps1).
 $y = $y + (Add-FirewallCard $form $M $y $CW) + 10
 
 # Footer.
@@ -433,6 +445,7 @@ $miStatus.Enabled = $false
 [void]$menu.Items.Add("-")
 $miOpen   = $menu.Items.Add("Open FierSec")
 $miOpen.Font = New-Object System.Drawing.Font($miOpen.Font, [System.Drawing.FontStyle]::Bold)
+$miReport = $menu.Items.Add("Weekly report")
 $miToggle = $menu.Items.Add("Turn blocking off")
 $miPause  = New-Object System.Windows.Forms.ToolStripMenuItem "Pause blocking"
 foreach ($label in $PauseChoices.Keys) {
@@ -445,6 +458,8 @@ $miWifi   = $menu.Items.Add("Wi-Fi login page won't load?")
 [void]$menu.Items.Add("-")
 $miVpn    = $menu.Items.Add("Connect VPN")
 $miScan   = $menu.Items.Add("Quick scan with Defender")
+$miCheckup = $menu.Items.Add("Security checkup...")
+$miCheck  = $menu.Items.Add("Check a file...")
 [void]$menu.Items.Add("-")
 $miPanel  = $menu.Items.Add("Open AdGuard Home panel")
 $miExit   = $menu.Items.Add("Exit")
@@ -568,6 +583,7 @@ function Update-Ui {
 function Update-Stats {
     try {
         $s = Invoke-Agh GET "stats"
+        try { Add-ReportSample $s } catch { }
         $blocked = [long]$s.num_blocked_filtering + [long]$s.num_replaced_safebrowsing + [long]$s.num_replaced_parental
         $total = [long]$s.num_dns_queries
         $pct = if ($total -gt 0) { 100.0 * $blocked / $total } else { 0 }
@@ -602,7 +618,10 @@ function Update-Stats {
     }
 }
 
-function Notify([string]$text, [System.Windows.Forms.ToolTipIcon]$kind = "Warning") {
+# -OnClick "report" opens the weekly report when the notice is clicked;
+# otherwise clicking it opens the main window.
+function Notify([string]$text, [System.Windows.Forms.ToolTipIcon]$kind = "Warning", [string]$OnClick = "") {
+    $script:NotifyClick = $OnClick
     $tray.ShowBalloonTip(5000, $AppName, $text, $kind)
 }
 
@@ -621,9 +640,18 @@ function Refresh-All([switch]$WithStats) {
 
     # Warn once when protection drops without the user asking for it.
     $now = if ($st.agh -eq "ok") { if ($st.protection) { "on" } else { "off" } } else { $st.agh }
-    if ($st.lastAgh -eq "on" -and $now -eq "down") { Notify "Blocking stopped running. Your PC isn't protected. Open FierSec to start it again." }
+    if ($st.lastAgh -eq "on" -and $now -eq "down") {
+        Notify "Blocking stopped running. Your PC isn't protected. Open FierSec to start it again."
+        Add-ReportEvent "problem" "The blocking service stopped"
+    }
+    if ($st.lastAgh -eq "down" -and $now -in "on", "off") { Add-ReportEvent "fixed" "The blocking service is running again" }
     $userActedRecently = ((Get-Date) - $script:VpnActionAt).TotalSeconds -lt 20
-    if ($st.lastVpn -eq "on" -and $st.vpn -eq "off" -and -not $userActedRecently) { Notify "The VPN disconnected." }
+    if ($st.lastVpn -eq "on" -and $st.vpn -eq "off" -and -not $userActedRecently) {
+        Notify "The VPN disconnected."
+        Add-ReportEvent "vpn-drop" "The VPN disconnected"
+    }
+    if ($st.lastVpn -and $st.lastVpn -ne "on" -and $st.vpn -eq "on") { Add-ReportEvent "vpn-connect" "VPN connected" }
+    Update-ReportTime $st
     $st.lastAgh = $now; $st.lastVpn = $st.vpn
 
     if ($st.agh -eq "auth" -and -not $st.settingsAsked) {
@@ -768,10 +796,11 @@ function Update-Defender {
             $kind = $script:ScanKind
             $script:ScanProc = $null
             if ($kind -eq "update") {
-                if ($code -eq 0) { Notify "Defender's virus definitions are up to date." "Info" }
+                if ($code -eq 0) { Notify "Defender's virus definitions are up to date." "Info"; Add-ReportEvent "fixed" "Updated Defender's virus definitions" }
                 else { Notify "Defender couldn't update its definitions. Check the internet connection." }
             } else {
                 $after = Get-ThreatCount
+                if ($code -eq 0) { Add-ReportEvent "scan" "Defender $kind scan finished" }
                 if ($after -gt $script:ThreatsBefore) {
                     Notify "Defender $kind scan found $($after - $script:ThreatsBefore) threat(s) and dealt with them. See More > Show threat history."
                 } elseif ($code -eq 0) {
@@ -811,7 +840,10 @@ function Update-Defender {
         $dot = $Blue
     }
     $dotDef.Tag = $dot; $dotDef.Invalidate()
-    if ($script:LastRtp -eq $true -and -not $rtp) { Notify "Defender real-time protection was turned off." }
+    if ($script:LastRtp -eq $true -and -not $rtp) {
+        Notify "Defender real-time protection was turned off."
+        Add-ReportEvent "problem" "Defender real-time protection was turned off"
+    }
     $script:LastRtp = $rtp
 
     try {
@@ -867,11 +899,15 @@ function Set-DefenderSwitch([string]$name, [bool]$on) {
         if ($r -ne "Yes") { return }
     }
     $code = Invoke-Admin "defender-set" "" @("-Setting", $name, "-Value", $(if ($on) { "on" } else { "off" }))
+    if ($code -eq 0 -and $on) { Add-ReportEvent "fixed" "Turned on $($DefSwitches[$name].ToLower())" }
     if ($code -ne 0 -and $code -ne -1) {
         [void][System.Windows.Forms.MessageBox]::Show("Windows didn't accept the change. If Tamper Protection or a work policy manages Defender, change it in Windows Security instead.", $AppName, "OK", "Warning")
     }
     Update-Defender
 }
+
+# ---------- Weekly report (report.ps1) ----------
+. (Join-Path $PSScriptRoot "report.ps1")
 
 # ---------- Actions ----------
 function Set-Protection([bool]$enabled, [int]$minutes = 0) {
@@ -896,6 +932,7 @@ function Do-Toggle {
     switch ($script:State.agh) {
         "down" {
             $code = Invoke-Admin "start-adguard"
+            if ($code -eq 0) { Add-ReportEvent "fixed" "Restarted the blocking service" }
             if ($code -ne 0 -and $code -ne -1) {
                 [System.Windows.Forms.MessageBox]::Show("Couldn't start the blocking service. Try running install.ps1 again.", $AppName, "OK", "Error") | Out-Null
             }
@@ -926,9 +963,10 @@ function Do-Vpn {
         2  { "WireGuard isn't installed. Get it from wireguard.com/install, then import your tunnel." }
         3  { "There's no tunnel called '$tunnel' in the WireGuard app. Import your .conf file there first, or change the tunnel name in Settings." }
         4  { "'$tunnel' isn't a valid tunnel name. Change it in Settings." }
+        7  { "The VPN is on, but without your VPN rules, so everything goes through it. Split tunneling needs Windows Firewall on and the VPN server reachable." }
         default { "Couldn't change the VPN. Open the WireGuard app to see its log." }
     }
-    if ($msg) { [System.Windows.Forms.MessageBox]::Show($msg, $AppName, "OK", "Error") | Out-Null }
+    if ($msg) { [System.Windows.Forms.MessageBox]::Show($msg, $AppName, "OK", $(if ($code -eq 7) { "Warning" } else { "Error" })) | Out-Null }
     $script:VpnActionAt = Get-Date
     Refresh-All
 }
@@ -944,6 +982,14 @@ function Do-WifiPause {
 }
 
 function Open-Panel { Start-Process $script:Settings.Panel }
+
+# The file checker is its own window (FierSec-FileCheck.ps1), the same one
+# Explorer's "Check with FierSec" opens. With no path it asks for a file.
+function Open-FileCheck([string]$path = "") {
+    $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", "`"$(Join-Path $PSScriptRoot "FierSec-FileCheck.ps1")`"")
+    if ($path) { $argList += @("-Path", "`"$path`"") }
+    Start-Process -FilePath "powershell.exe" -ArgumentList $argList -WindowStyle Hidden
+}
 
 # Open just above the system tray, like other tray apps.
 function Show-Main {
@@ -961,6 +1007,8 @@ function Show-Main {
     Refresh-All -WithStats
 }
 
+
+. (Join-Path $PSScriptRoot "split-dialog.ps1")   # Show-SplitRules
 
 function Show-Settings {
     if ($script:InDialog) { return }
@@ -1034,6 +1082,7 @@ $btnPause.Add_Click({ $pauseMenu.Show($btnPause, (New-Object System.Drawing.Poin
 $btnPanel.Add_Click({ Open-Panel })
 $btnVpn.Add_Click({ Do-Vpn })
 $lnkSettings.Add_LinkClicked({ Show-Settings })
+$lnkSplit.Add_LinkClicked({ Show-SplitRules })
 $btnQuick.Add_Click({ Start-DefenderJob "quick" })
 $btnFull.Add_Click({ Start-DefenderJob "full" })
 $btnDefMore.Add_Click({ $defMenu.Show($btnDefMore, (New-Object System.Drawing.Point 0, $btnDefMore.Height)) })
@@ -1041,16 +1090,35 @@ $miDefUpdate.Add_Click({ Start-DefenderJob "update" })
 $miDefHistory.Add_Click({ Start-Process "windowsdefender://threathistory/" })
 $miDefOpen.Add_Click({ Start-Process "windowsdefender:" })
 $miScan.Add_Click({ Start-DefenderJob "quick" })
+$miCheckup.Add_Click({ Show-Checkup })
+$miDefCheck.Add_Click({ Open-FileCheck })
+$miCheck.Add_Click({ Open-FileCheck })
+# Drop a file on the window to check it.
+$form.AllowDrop = $true
+$form.Add_DragEnter({
+    param($s, $e)
+    if ($e.Data.GetDataPresent([System.Windows.Forms.DataFormats]::FileDrop)) { $e.Effect = "Copy" }
+})
+$form.Add_DragDrop({
+    param($s, $e)
+    foreach ($f in @($e.Data.GetData([System.Windows.Forms.DataFormats]::FileDrop))) {
+        if (Test-Path -LiteralPath $f -PathType Leaf) { Open-FileCheck $f }
+    }
+})
 $lnkUpdate.Add_LinkClicked({ if ($script:Update) { Install-Update } else { Check-Updates -Manual } })
 $lnkWifi.Add_LinkClicked({ Do-WifiPause })
 $miWifi.Add_Click({ Do-WifiPause })
 
 $miOpen.Add_Click({ Show-Main })
+$miReport.Add_Click({ Show-ReportWindow })
+$lnkReport.Add_LinkClicked({ Show-ReportWindow })
+$tray.Add_BalloonTipClicked({ if ($script:NotifyClick -eq "report") { Show-ReportWindow -Latest } else { Show-Main } })
 $miToggle.Add_Click({ Do-Toggle })
 $miVpn.Add_Click({ Do-Vpn })
 $miPanel.Add_Click({ Open-Panel })
 $miExit.Add_Click({
     $script:Exiting = $true
+    try { Save-ReportTime } catch { }
     $tray.Visible = $false
     $form.Close()
     [System.Windows.Forms.Application]::Exit()
@@ -1082,12 +1150,17 @@ $timer.Add_Tick({
     Update-Firewall
     # Look for a new version shortly after start, then every 12 hours.
     if ($script:Tick % 14400 -eq 5) { Check-Updates }
+    # Security checkup shortly after start, then every 6 hours.
+    if ($script:Tick % 7200 -eq 8) { try { Invoke-Checkup -Background | Out-Null } catch { } }
+    try { Invoke-ReportTick $script:Tick } catch { }
 })
 
 # ---------- Start ----------
 $script:VpnActionAt = [datetime]::MinValue
 $script:InDialog = $false
 $script:Exiting = $false
+$script:NotifyClick = ""
+try { Initialize-Report (Get-InstalledVersion) } catch { }
 # Opens the window when the app is started again (see "One copy only").
 $showTimer = New-Object System.Windows.Forms.Timer
 $showTimer.Interval = 300

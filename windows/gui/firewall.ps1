@@ -252,7 +252,7 @@ function Block-FwApp([string]$path, [string]$name) {
     $code = Invoke-Admin "app-block" "" @("-Program", "`"$path`"")
     if ($code -eq -1) { return $false }
     if ($code -ne 0) {
-        $why = if ($code -eq 6) { "Windows or FierSec needs this program, so it can't be blocked." } else { "Windows Firewall didn't accept the rule." }
+        $why = if ($code -eq 8) { "Windows or FierSec needs this program, so it can't be blocked." } else { "Windows Firewall didn't accept the rule." }
         [void][System.Windows.Forms.MessageBox]::Show("Couldn't block $($name): $why", $AppName, "OK", "Error")
         return $false
     }

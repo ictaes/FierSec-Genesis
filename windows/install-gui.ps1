@@ -54,6 +54,19 @@ function New-Shortcut($path, [string]$extra = "") {
 
 New-Shortcut $Menu
 Say "Added FierSec Genesis to the Start menu"
+
+# "Check with FierSec" when you right-click any file in Explorer (on
+# Windows 11 it's under "Show more options"). For every user of this PC.
+# The key name has a literal *, so use .NET rather than the registry drive.
+$ps = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+$verb = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey('SOFTWARE\Classes\*\shell\FierSecCheck')
+$verb.SetValue("MUIVerb", "Check with FierSec")
+$verb.SetValue("Icon", "$Target\fiersec.ico")
+$cmd = $verb.CreateSubKey("command")
+$cmd.SetValue("", "`"$ps`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Target\FierSec-FileCheck.ps1`" -Path `"%1`"")
+$cmd.Close(); $verb.Close()
+Say "Added Check with FierSec to the right-click menu for files"
+
 if ($NoAutostart) {
     Remove-Item $Startup -ErrorAction SilentlyContinue
 } else {
