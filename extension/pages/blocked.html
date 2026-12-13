@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Blocked by FierSec</title>
+  <link rel="stylesheet" href="blocked.css">
+</head>
+<body>
+  <main>
+    <img id="art" src="../icons/128.png" alt="" width="72" height="72">
+    <h1 id="title">FierSec blocked this site</h1>
+    <p class="host" id="host"></p>
+    <p id="why"></p>
+    <p class="muted" id="list"></p>
+    <div class="buttons">
+      <button id="back" class="primary">Go back</button>
+      <button id="pause" hidden>Pause FierSec for 5 minutes and open it</button>
+    </div>
+    <p class="muted small" id="threatNote" hidden>If you're sure this site is safe, you can allow it in the FierSec app's panel. FierSec doesn't offer a shortcut for dangerous sites.</p>
+    <p class="error" id="error" hidden></p>
+  </main>
+  <script src="blocked.js"></script>
+</body>
+</html>

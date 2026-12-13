@@ -34,11 +34,28 @@ Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
 
 Say "Copying the app to $Target"
 New-Item -ItemType Directory -Path $Target -Force | Out-Null
-Copy-Item (Join-Path $Source "*.ps1"), (Join-Path $Source "*.ico") $Target -Force
+Copy-Item (Join-Path $Source "*.ps1"), (Join-Path $Source "*.ico"), (Join-Path $Source "*.cmd"), (Join-Path $Source "*.json") $Target -Force
+# The browser extension. The installer ships it in gui\Extension; in a copy
+# of the repo it's the extension folder at the top.
+$ExtSource = Join-Path $Source "Extension"
+if (-not (Test-Path $ExtSource)) { $ExtSource = Join-Path $PSScriptRoot "..\extension" }
+$ExtTarget = Join-Path $Target "Extension"
+if (Test-Path $ExtSource) {
+    Remove-Item $ExtTarget -Recurse -Force -ErrorAction SilentlyContinue
+    Copy-Item $ExtSource $ExtTarget -Recurse -Force
+}
 # Only Administrators can change these files (fiersec-admin.ps1 runs with
 # Administrator rights). Your account may read and run them. install.ps1
 # locks the FierSec folder to Administrators, so allow reading this one.
 icacls $Target /grant "*S-1-5-32-545:(OI)(CI)RX" | Out-Null
+# Browsers write the extension's compiled blocking rules into its
+# _metadata folder when they load it, and refuse to load it if they can't.
+# That folder holds no code, so your account may write there.
+if (Test-Path $ExtTarget) {
+    $meta = Join-Path $ExtTarget "_metadata"
+    New-Item -ItemType Directory -Path $meta -Force | Out-Null
+    icacls $meta /grant "*S-1-5-32-545:(OI)(CI)M" | Out-Null
+}
 
 function New-Shortcut($path, [string]$extra = "") {
     $shell = New-Object -ComObject WScript.Shell
@@ -83,6 +100,18 @@ if ($edition -notmatch '^Core') {
 } else {
     try { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree($sandboxKey, $false) } catch { }
 }
+
+# Lets the FierSec browser extension talk to the app (native messaging).
+# Chrome and Opera read Chrome's key; Edge reads its own. The manifest only
+# allows FierSec's extension id, and native-host.ps1 checks it again.
+$hostManifest = Join-Path $Target "native-host.json"
+foreach ($browserKey in 'SOFTWARE\Google\Chrome\NativeMessagingHosts\com.fiersec.genesis',
+                        'SOFTWARE\Microsoft\Edge\NativeMessagingHosts\com.fiersec.genesis') {
+    $k = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($browserKey)
+    $k.SetValue("", $hostManifest)
+    $k.Close()
+}
+Say "Connected the FierSec browser extension (load it from $ExtTarget)"
 
 if ($NoAutostart) {
     Remove-Item $Startup -ErrorAction SilentlyContinue

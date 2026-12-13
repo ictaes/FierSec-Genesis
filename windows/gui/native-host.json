@@ -1,0 +1,9 @@
+{
+  "name": "com.fiersec.genesis",
+  "description": "FierSec Genesis browser extension bridge",
+  "path": "native-host.cmd",
+  "type": "stdio",
+  "allowed_origins": [
+    "chrome-extension://bdhhplkkgohkkcdccfaclilikamfbgga/"
+  ]
+}
