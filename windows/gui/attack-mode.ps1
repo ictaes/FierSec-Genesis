@@ -31,7 +31,7 @@ $script:AttackStateStamp = $null
 $script:AttackLastSeen   = $null      # last background result handled
 $script:AttackKnownProcs = @{}        # flagged program paths already reported
 $script:AttackBaseline   = $null      # startup entries when Attack Mode started
-$script:AttackThreats    = -1
+$script:AttackDefSeen    = $null      # Defender detection IDs already on the timeline
 $script:AttackLastQuick  = $null
 $script:AttackIsoWarned  = $false
 $script:AttackWasActive  = $false
@@ -42,11 +42,39 @@ $AttackKeepFile          = Join-Path $env:LOCALAPPDATA "FierSec\attack-keep.json
 $AttackDefaultUpstream   = @("https://9.9.9.9/dns-query", "https://1.1.1.1/dns-query")   # same as install.ps1
 $AttackDefaultBootstrap  = @("9.9.9.9", "1.1.1.1")
 
-function Write-AttackUserLog([string]$text) {
+function Write-AttackUserLog([string]$text, [string]$cat = "check", $data = $null, [string]$session = "") {
     try {
         New-Item -ItemType Directory -Path (Split-Path $AttackUserLog) -Force | Out-Null
         if ((Test-Path $AttackUserLog) -and (Get-Item $AttackUserLog).Length -gt 1MB) { Move-Item $AttackUserLog "$AttackUserLog.old" -Force }
         Add-Content -Path $AttackUserLog -Value "$(Get-Date -Format s) $text"
+    } catch { }
+    if (-not $session -and (Get-AttackSince)) { $session = [string](Get-AttackState).Since }
+    Add-AttackEvent $AttackEventsUser "app" $cat $text $data $session
+}
+
+# AutoPlay for your account (the admin side turns off AutoRun for the
+# whole PC). The value from before is saved once, and put back when
+# Attack Mode ends, so it stays off if it was off before.
+$AttackAutoplayFile = Join-Path $env:LOCALAPPDATA "FierSec\attack-autoplay.json"
+function Set-AttackUserAutoplay([bool]$off) {
+    $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\AutoplayHandlers"
+    try {
+        if ($off) {
+            if (-not (Test-Path $AttackAutoplayFile)) {
+                $before = $null
+                try { $before = (Get-ItemProperty -LiteralPath $key -Name DisableAutoplay -ErrorAction Stop).DisableAutoplay } catch { }
+                ConvertTo-Json -InputObject @{ Before = $before } | Set-Content $AttackAutoplayFile
+                New-Item -Path $key -Force -ErrorAction SilentlyContinue | Out-Null
+                New-ItemProperty -LiteralPath $key -Name DisableAutoplay -Value 1 -PropertyType DWord -Force | Out-Null
+                Write-AttackUserLog "Turned off AutoPlay for USB drives and discs" "settings" @{ before = $before }
+            }
+        } elseif (Test-Path $AttackAutoplayFile) {
+            $before = (Get-Content $AttackAutoplayFile -Raw | ConvertFrom-Json).Before
+            if ($null -eq $before) { Remove-ItemProperty -LiteralPath $key -Name DisableAutoplay -ErrorAction SilentlyContinue }
+            else { New-ItemProperty -LiteralPath $key -Name DisableAutoplay -Value ([int]$before) -PropertyType DWord -Force | Out-Null }
+            Remove-Item $AttackAutoplayFile -Force
+            Write-AttackUserLog "Put AutoPlay back as it was" "restore" @{ value = $before } $script:AttackLastSession
+        }
     } catch { }
 }
 
@@ -237,15 +265,21 @@ function Update-AttackMode {
     if ($active -and -not $script:AttackWasActive) {
         # Just started, or the app started while Attack Mode was on.
         Read-AttackBaseline
-        $script:AttackThreats = Get-ThreatCount
+        # Detections from before Attack Mode started go on the timeline too, once.
+        $script:AttackDefSeen = @{}
+        [void](Write-AttackDefenderFindings)
         if (-not $script:AttackLastQuick) { $script:AttackLastQuick = Get-Date }
         Request-AttackScan
         Request-AttackSettingsCheck
+        Set-AttackUserAutoplay $true
     }
     if (-not $active -and $script:AttackWasActive) {
+        Set-AttackUserAutoplay $false
+        Write-AttackUserLog "The app saw Attack Mode end" "mode" $null $script:AttackLastSession
         $script:AttackKnownProcs = @{}; $script:AttackIsoWarned = $false
     }
     $script:AttackWasActive = $active
+    if ($active) { $script:AttackLastSession = [string](Get-AttackState).Since }
 
     $r = $script:AttackScan.Result
     if ($r -and $r -ne $script:AttackLastSeen) {
@@ -260,7 +294,7 @@ function Update-AttackMode {
         $script:AttackFindings = @(@($sr.Items) + @(Get-AttackAghFindings))
         if ($active) {
             $open = @(Get-AttackOpenFindings | Where-Object { -not $script:AttackFindingsSeen.ContainsKey($_.Key) })
-            foreach ($x in $open) { $script:AttackFindingsSeen[$x.Key] = $true; Write-AttackUserLog "Setting changed from FierSec's own: $($x.Title): $($x.Detail)" }
+            foreach ($x in $open) { $script:AttackFindingsSeen[$x.Key] = $true; Write-AttackUserLog "Setting differs from FierSec's own: $($x.Title)" "settings" @{ detail = $x.Detail; key = $x.Key } }
             if ($open.Count) { Notify "Liminary Attack Mode: $($open.Count) setting(s) differ from FierSec's own (DNS, proxy, hosts or firewall). Open Attack Mode > Settings check." }
         }
         if ($script:AttackUi.Form -and -not $script:AttackUi.Form.IsDisposed) { Fill-AttackSettings }
@@ -269,18 +303,14 @@ function Update-AttackMode {
 
     # Defender found something since the last look.
     if ($script:Tick % 10 -eq 0) {
-        $n = Get-ThreatCount
-        if ($script:AttackThreats -ge 0 -and $n -gt $script:AttackThreats) {
-            Notify "Liminary Attack Mode: Defender found $($n - $script:AttackThreats) more threat(s). Open Windows Security to see them."
-            Write-AttackUserLog "Defender found $($n - $script:AttackThreats) more threat(s)"
-        }
-        $script:AttackThreats = $n
+        $new = Write-AttackDefenderFindings
+        if ($new -gt 0) { Notify "Liminary Attack Mode: Defender found $new more threat(s). Open Windows Security to see them." }
     }
     # A quick scan every couple of hours, when nothing else is scanning.
     if ($script:AttackLastQuick -and ((Get-Date) - $script:AttackLastQuick).TotalHours -ge $AttackQuickScanHours -and
         -not ($script:ScanProc -and -not $script:ScanProc.HasExited)) {
         $script:AttackLastQuick = Get-Date
-        Write-AttackUserLog "Started the regular quick scan"
+        Write-AttackUserLog "Started the regular quick scan" "defender"
         Start-DefenderJob "quick" -NoAsk
     }
 }
@@ -315,7 +345,7 @@ function Test-AttackFindings($r) {
     if ($problems.Count -and -not $script:AttackIsoWarned) {
         $script:AttackIsoWarned = $true
         Notify "Liminary Attack Mode: something changed the isolation. Open Attack Mode and click Re-apply isolation, or unplug the network."
-        Write-AttackUserLog "Isolation changed: $($problems -join '; ')"
+        Write-AttackUserLog "Something changed the isolation" "firewall" @{ problems = @($problems) }
         Add-ReportEvent "problem" "Something changed Attack Mode's isolation"
     } elseif (-not $problems.Count) { $script:AttackIsoWarned = $false }
 
@@ -327,7 +357,7 @@ function Test-AttackFindings($r) {
         foreach ($e in $new) {
             $script:AttackBaseline[$e.Key] = $true
             $e.Flags = @(@($e.Flags) + "Added during Attack Mode")
-            Write-AttackUserLog "New startup entry: $($e.Kind) $($e.Location) $($e.Name) -> $($e.Command)"
+            Write-AttackUserLog "New startup entry: $($e.Name)" "startup" @{ kind = $e.Kind; location = $e.Location; command = $e.Command; path = $e.Path; flags = @($e.Flags) }
         }
         if ($new.Count) {
             Notify "Liminary Attack Mode: $($new.Count) new program(s) set to start with Windows. Open Attack Mode > Startup to check."
@@ -339,7 +369,7 @@ function Test-AttackFindings($r) {
     $fresh = @($r.Processes | Where-Object { @($_.Flags).Count -and $_.Path -and -not $script:AttackKnownProcs.ContainsKey($_.Path.ToLowerInvariant()) })
     foreach ($p in $fresh) {
         $script:AttackKnownProcs[$p.Path.ToLowerInvariant()] = $true
-        Write-AttackUserLog "Flagged program: $($p.Path) (process $($p.Pid)): $(@($p.Flags) -join ', ')"
+        Write-AttackUserLog "Flagged program: $($p.Exe) ($(@($p.Flags) -join ', '))" "process" @{ pid = $p.Pid; path = $p.Path; publisher = $p.Publisher; flags = @($p.Flags); sha256 = (Get-AttackFileHash $p.Path) }
     }
     $startedDuring = @($fresh | Where-Object { "Started during Attack Mode" -in @($_.Flags) })
     if ($startedDuring.Count) {
@@ -386,7 +416,7 @@ function Set-AttackKeep($finding) {
     $keep = Read-AttackKeep
     $keep[$finding.Key] = $true
     try { ConvertTo-Json @($keep.Keys) | Set-Content $AttackKeepFile } catch { }
-    Write-AttackUserLog "Kept as is: $($finding.Title) ($($finding.Detail))"
+    Write-AttackUserLog "Kept as is: $($finding.Title)" "settings" @{ detail = $finding.Detail }
     $script:AttackFindings = @($script:AttackFindings)   # refresh the list
 }
 
@@ -423,7 +453,7 @@ function Repair-AttackSettingUi($x) {
         }
     }
     if ($ok) {
-        Write-AttackUserLog "Put back to FierSec's own: $($x.Title) (was: $($x.Detail))"
+        Write-AttackUserLog "Put back to FierSec's own: $($x.Title)" "restore" @{ was = $x.Detail }
         Add-ReportEvent "attack" "Fixed: $($x.Title)"
     } else {
         [void][System.Windows.Forms.MessageBox]::Show("That didn't work. You can change it by hand in Windows Settings or the AdGuard Home panel.", $AppName, "OK", "Warning")
@@ -434,6 +464,45 @@ function Repair-AttackSettingUi($x) {
 # Firewall rules flagged and not kept: left off when Attack Mode ends.
 function Get-AttackKeepOffRules {
     return @(Get-AttackOpenFindings | Where-Object { $_.Fix -eq "firewall" -and $_.Name } | ForEach-Object { $_.Name })
+}
+
+# Puts Defender's detections on the timeline, each once, with the threat's
+# name, the files involved and what Defender did. Returns how many were new.
+$AttackDefStatus = @{ 0 = "unknown"; 1 = "detected"; 2 = "cleaned"; 3 = "quarantined"; 4 = "removed"; 5 = "allowed"; 6 = "blocked"
+                      102 = "quarantine failed"; 103 = "removal failed"; 104 = "allow failed"; 105 = "abandoned"; 107 = "block failed" }
+function Write-AttackDefenderFindings {
+    if ($null -eq $script:AttackDefSeen) { $script:AttackDefSeen = @{} }
+    try { $all = @(Get-MpThreatDetection -ErrorAction Stop) } catch { return 0 }
+    $names = @{}
+    try { foreach ($t in Get-MpThreat -ErrorAction Stop) { $names["$($t.ThreatID)"] = $t.ThreatName } } catch { }
+    $since = Get-AttackSince
+    $new = 0
+    foreach ($d in $all) {
+        $id = "$($d.DetectionID)"
+        if (-not $id -or $script:AttackDefSeen.ContainsKey($id)) { continue }
+        $script:AttackDefSeen[$id] = $true
+        $name = $names["$($d.ThreatID)"]; if (-not $name) { $name = "threat $($d.ThreatID)" }
+        $status = $AttackDefStatus[[int]$d.ThreatStatusID]; if (-not $status) { $status = "status $($d.ThreatStatusID)" }
+        $before = $since -and $d.InitialDetectionTime -and $d.InitialDetectionTime -lt $since
+        if ($before -and $d.InitialDetectionTime -lt $since.AddDays(-7)) { continue }   # old history: leave it out
+        Write-AttackUserLog "Defender: $name ($status)$(if ($before) { ', found before Attack Mode' } else { '' })" "defender" @{
+            threat = $name; threatId = "$($d.ThreatID)"; status = $status; detected = "$($d.InitialDetectionTime)"
+            files = @($d.Resources | ForEach-Object { "$_" -replace '^\w+:_', '' }); process = "$($d.ProcessName)"; user = "$($d.DomainUser)"
+        }
+        if (-not $before) { $new++ }
+    }
+    return $new
+}
+
+# SHA-256 of a file, cached by path and change time (hashing is slow).
+$script:AttackHashCache = @{}
+function Get-AttackFileHash([string]$path) {
+    if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return "" }
+    try {
+        $key = "$($path.ToLowerInvariant())|$((Get-Item -LiteralPath $path).LastWriteTimeUtc.Ticks)"
+        if (-not $script:AttackHashCache.ContainsKey($key)) { $script:AttackHashCache[$key] = (Get-FileHash -LiteralPath $path -Algorithm SHA256 -ErrorAction Stop).Hash }
+        return $script:AttackHashCache[$key]
+    } catch { return "" }
 }
 
 # For the status banner and tray: $null when Attack Mode is off.
@@ -460,7 +529,6 @@ function Start-AttackModeUi {
     if ($code -eq -1) { return }
     switch ($code) {
         { $_ -in 0, 9 } {
-            Write-AttackUserLog "Attack Mode started"
             Add-ReportEvent "problem" "Started Liminary Attack Mode"
             Remove-Item $AttackBaselineFile -ErrorAction SilentlyContinue
             $script:AttackBaseline = $null
@@ -502,7 +570,6 @@ function Stop-AttackModeUi {
     $code = Invoke-Admin "attack-off" "" $extra
     if ($code -eq -1) { return }
     if ($code -in 0, 11) {
-        Write-AttackUserLog "Attack Mode ended"
         Add-ReportEvent "fixed" "Ended Liminary Attack Mode"
         $script:VpnActionAt = Get-Date
         Notify "Liminary Attack Mode is off. The network is back." "Info"
@@ -521,7 +588,6 @@ function Repair-AttackModeUi {
         9 { "Isolation was re-applied, but a test connection still got out. Unplug the network cable or turn on airplane mode." }
         default { "Couldn't re-apply the isolation (code $code). Unplug the network cable or turn on airplane mode." }
     }
-    Write-AttackUserLog "Re-applied isolation (code $code)"
     $script:AttackIsoWarned = $false
     [void][System.Windows.Forms.MessageBox]::Show($msg, $AppName, "OK", $(if ($code -eq 0) { "Information" } else { "Warning" }))
     Request-AttackScan
@@ -534,7 +600,7 @@ function Start-AttackOfflineScan {
     if ($r -ne "Yes") { return }
     $code = Invoke-Admin "attack-offline-scan"
     if ($code -eq -1) { return }
-    if ($code -eq 0) { Write-AttackUserLog "Started Defender Offline scan"; Add-ReportEvent "scan" "Defender Offline scan" }
+    if ($code -eq 0) { Add-ReportEvent "scan" "Defender Offline scan" }
     else { [void][System.Windows.Forms.MessageBox]::Show("Defender didn't start the offline scan (code $code). Try Windows Security > Virus & threat protection > Scan options > Microsoft Defender Offline scan.", $AppName, "OK", "Error") }
 }
 
@@ -543,7 +609,7 @@ function Invoke-AttackShutdown {
         "Shut down this PC NOW?`n`nUse this if files are being encrypted or renamed right now. Apps close without saving.`n`nWhen you turn it back on, Attack Mode is still on. Then run the Offline scan before anything else.",
         $AppName, "YesNo", "Warning", "Button2")
     if ($r -ne "Yes") { return }
-    Write-AttackUserLog "Emergency shutdown"
+    Write-AttackUserLog "Emergency shutdown" "mode"
     Start-Process -FilePath (Join-Path $env:SystemRoot "System32\shutdown.exe") -ArgumentList "/s", "/f", "/t", "0" -WindowStyle Hidden
 }
 
@@ -557,13 +623,13 @@ function Stop-AttackProgram($row) {
     try {
         Stop-Process -Id $row.Pid -Force -ErrorAction Stop
         $code = 0
+        Write-AttackUserLog "Stopped $($row.Exe) (process $($row.Pid))" "process" @{ pid = $row.Pid; path = $row.Path }
     } catch {
         # Not yours (an elevated or system process): ask Windows.
         $code = Invoke-Admin "attack-kill" "" @("-ProcessId", "$($row.Pid)")
         if ($code -eq -1) { return $false }
     }
     if ($code -eq 0) {
-        Write-AttackUserLog "Stopped $($row.Exe) (process $($row.Pid), $($row.Path))"
         Add-ReportEvent "attack" "Stopped $($row.Exe)"
         return $true
     }
@@ -584,7 +650,6 @@ function Invoke-AttackQuarantineUi([string]$path, [string]$name) {
     $code = Invoke-Admin "attack-quarantine" "" @("-Program", "`"$path`"")
     if ($code -eq -1) { return $false }
     if ($code -eq 0) {
-        Write-AttackUserLog "Quarantined $path"
         Add-ReportEvent "attack" "Quarantined $([IO.Path]::GetFileName($path))"
         return $true
     }
@@ -605,7 +670,7 @@ function Restore-AttackQuarantineUi($item, [bool]$delete) {
     if ($code -eq -1) { return }
     if ($code -eq 13) { [void][System.Windows.Forms.MessageBox]::Show("There's already a file at $($item.Path).", $AppName, "OK", "Warning") }
     elseif ($code -ne 0) { [void][System.Windows.Forms.MessageBox]::Show("That didn't work (code $code).", $AppName, "OK", "Warning") }
-    else { Write-AttackUserLog "$(if ($delete) { 'Deleted' } else { 'Restored' }) quarantined $($item.Path)" }
+
 }
 
 # Your own startup entries are changed without a prompt; ones for all
@@ -641,7 +706,10 @@ function Disable-AttackStartupUi($e) {
             [void][System.Windows.Forms.MessageBox]::Show($msg, $AppName, "OK", "Warning")
         }
     }
-    if ($ok) { Write-AttackUserLog "Turned off startup entry $($e.Kind) $($e.Location) $($e.Name)"; Add-ReportEvent "attack" "Stopped $($e.Name) starting with Windows" }
+    if ($ok) {
+        if ($e.Scope -eq "user") { Write-AttackUserLog "Turned off startup entry $($e.Name)" "startup" @{ kind = $e.Kind; location = $e.Location; command = $e.Command } }
+        Add-ReportEvent "attack" "Stopped $($e.Name) starting with Windows"
+    }
     Request-AttackScan
 }
 
@@ -663,7 +731,7 @@ function Enable-AttackStartupUi($rec) {
         if ($code -eq -1) { return }
         if ($code -ne 0) { [void][System.Windows.Forms.MessageBox]::Show("That didn't work (code $code).", $AppName, "OK", "Warning"); return }
     }
-    Write-AttackUserLog "Turned startup entry back on: $($rec.Kind) $($rec.Location) $($rec.Name)"
+    if ($rec.Scope -eq "user") { Write-AttackUserLog "Turned startup entry $($rec.Name) back on" "restore" @{ kind = $rec.Kind; location = $rec.Location } }
     Request-AttackScan
 }
 
