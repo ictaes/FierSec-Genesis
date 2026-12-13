@@ -26,6 +26,9 @@ foreach ($folder in "Programs", "Programs\StartUp") {
     Remove-Item (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\$folder\FierSec Genesis.lnk") -ErrorAction SilentlyContinue
 }
 
+# "Check with FierSec" in Explorer's right-click menu
+try { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree('SOFTWARE\Classes\*\shell\FierSecCheck', $false) } catch { }
+
 # VPN
 $WgExe = Join-Path $env:ProgramFiles "WireGuard\wireguard.exe"
 if ((Get-Service "WireGuardTunnel`$FierSec" -ErrorAction SilentlyContinue) -and (Test-Path $WgExe)) {
