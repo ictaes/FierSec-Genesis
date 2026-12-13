@@ -1,20 +1,29 @@
 # FierSec Genesis
 
-A personal VPN with built-in ad and tracker blocking, in one container.
+Ad, tracker, malware and phishing blocking for your PC, with an optional
+private VPN.
 
-FierSec Genesis bundles [WireGuard](https://www.wireguard.com/) and
-[AdGuard Home](https://github.com/AdguardTeam/AdGuardHome). Every device on
-the VPN uses AdGuard Home for DNS, so ads and trackers are blocked with no
-extra software on the device. On first start it sets everything up by
-itself: keys, client configs, admin login, encrypted DNS and blocklists.
+FierSec Genesis has two parts:
 
-Only the WireGuard port is open to the internet. DNS and the AdGuard Home
-panel are only reachable from inside the VPN.
+1. **On your Windows PC** (`windows/`): AdGuard Home runs as a background
+   service and Windows uses it for all DNS lookups. Ads, trackers, malware
+   and phishing sites are blocked in every app, and DNS is encrypted.
+   See [docs/windows-local.md](docs/windows-local.md).
+2. **Optional VPN server** (the container in this folder): WireGuard and
+   AdGuard Home in one container. Run it on a spare Linux machine at home,
+   such as an old laptop, and connect your PC to it when you're on public
+   Wi-Fi, so nobody on that network can see or tamper with your traffic.
+
+The VPN keeps you safe on untrusted networks. It doesn't make you
+anonymous, because your traffic still leaves through your home connection.
+
+# VPN server
 
 ## Install
 
-You need a Linux server (a cheap VPS works) with Docker, and UDP port 51820
-open in its firewall.
+You need an always-on Linux machine (a spare laptop works) with Docker.
+On your router, forward UDP port 51820 to it, and set `SERVER_URL` to your
+home's public IP or a dynamic DNS name.
 
 ```sh
 git clone <this repo> && cd FierSec-Genesis
@@ -45,6 +54,6 @@ More: [docs/adguard.md](docs/adguard.md).
 
 ## Roadmap
 
-1. One-container VPN with ad blocking (this version)
+1. One-container VPN with ad blocking, plus on-PC protection for Windows (this version)
 2. Small FierSec dashboard: VPN status, devices and blocking stats in one page
 3. Fork the Windows client (renamed) with an ad blocking switch and stats
