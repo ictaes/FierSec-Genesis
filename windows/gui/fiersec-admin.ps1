@@ -13,17 +13,23 @@
     start-adguard      Start the blocking service.
     defender-set       Turn a Defender protection on or off:
                        -Setting cfa | pua | network  -Value on | off
+    split-set          Save which sites skip the VPN (split tunneling) and,
+                       if the VPN is on, reconnect it with them:
+                       -Data <base64 of {"Enabled":..,"LocalNetwork":..,"Sites":[..]}>
 
   Exit codes: 0 done, 2 WireGuard not installed, 3 tunnel not found,
-  4 bad input, 5 anything else.
+  4 bad input, 5 anything else, 6 split tunneling needs setup-vpn.ps1,
+  7 split tunneling saved but not in use (Windows Firewall is off, or the
+  VPN server couldn't be looked up), so the full VPN is used.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet("vpn-up", "vpn-down", "pause-dns", "start-adguard", "defender-set")][string]$Action,
+    [Parameter(Mandatory)][ValidateSet("vpn-up", "vpn-down", "pause-dns", "start-adguard", "defender-set", "split-set")][string]$Action,
     [string]$Tunnel = "FierSec",
     [ValidateRange(1, 60)][int]$Minutes = 5,
     [ValidateSet("", "cfa", "pua", "network")][string]$Setting = "",
-    [ValidateSet("", "on", "off")][string]$Value = ""
+    [ValidateSet("", "on", "off")][string]$Value = "",
+    [ValidatePattern('^[A-Za-z0-9+/=]{0,20000}$')][string]$Data = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -32,6 +38,13 @@ $FierSecDir = Join-Path $env:ProgramFiles "FierSec"
 $VpnDir     = Join-Path $FierSecDir "VPN"
 $WireGuard  = Join-Path $env:ProgramFiles "WireGuard\wireguard.exe"
 $WgConfigs  = Join-Path $env:ProgramFiles "WireGuard\Data\Configurations"
+$SplitLib   = Join-Path $VpnDir "vpn-split.ps1"
+
+# With setup-vpn.ps1's config, vpn-split.ps1 turns the tunnel on and off,
+# so split tunneling (if it's on) and its kill switch come along.
+function Test-SplitCapable($name) {
+    return (Test-Path $SplitLib) -and (Test-Path -LiteralPath (Join-Path $VpnDir "$name.conf"))
+}
 
 function Test-TunnelName($name) {
     # Same characters WireGuard for Windows accepts in a tunnel name.
@@ -84,9 +97,35 @@ try {
             Set-Content (Join-Path $FierSecDir "paused-until.txt") $until.ToString("o", [Globalization.CultureInfo]::InvariantCulture)
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $watchdog
         }
+        "split-set" {
+            if (-not $Data) { exit 4 }
+            if (-not (Test-SplitCapable "FierSec")) { exit 6 }
+            . $SplitLib
+            $j = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Data)) | ConvertFrom-Json
+            $sites = @(@($j.Sites) | ForEach-Object { "$_".Trim().ToLowerInvariant() } | Where-Object { $_ } | Select-Object -Unique)
+            if ($sites.Count -gt $SplitMaxSites) { exit 4 }
+            foreach ($site in $sites) { if (-not (Test-SplitEntry $site)) { exit 4 } }
+            [ordered]@{ Enabled = [bool]$j.Enabled; LocalNetwork = [bool]$j.LocalNetwork; Sites = $sites } |
+                ConvertTo-Json | Set-Content (Join-Path $VpnDir "split.json")
+            if (-not (Test-Path $WireGuard)) { exit 0 }
+            if (Get-Service -Name "WireGuardTunnel`$FierSec" -ErrorAction SilentlyContinue) {
+                $code = Sync-FierSecVpn $VpnDir "FierSec" $WireGuard $true -Force
+                if ($code -eq 7) { exit 7 }
+                if ($code -ne 0) { exit 5 }
+            } elseif ([bool]$j.Enabled -and -not (Test-FirewallOn)) {
+                exit 7
+            }
+        }
         "vpn-up" {
             if (-not (Test-TunnelName $Tunnel)) { exit 4 }
             if (-not (Test-Path $WireGuard)) { exit 2 }
+            if (Test-SplitCapable $Tunnel) {
+                . $SplitLib
+                $code = Sync-FierSecVpn $VpnDir $Tunnel $WireGuard $true
+                if ($code -notin 0, 7) { exit 5 }
+                Set-ManualVpn "on"
+                exit $code
+            }
             $svc = Get-Service -Name "WireGuardTunnel`$$Tunnel" -ErrorAction SilentlyContinue
             if (-not ($svc -and $svc.Status -eq "Running")) {
                 # Prefer the config setup-vpn.ps1 made; otherwise the encrypted
@@ -101,7 +140,10 @@ try {
         "vpn-down" {
             if (-not (Test-TunnelName $Tunnel)) { exit 4 }
             if (-not (Test-Path $WireGuard)) { exit 2 }
-            if (Get-Service -Name "WireGuardTunnel`$$Tunnel" -ErrorAction SilentlyContinue) {
+            if (Test-SplitCapable $Tunnel) {
+                . $SplitLib
+                if ((Sync-FierSecVpn $VpnDir $Tunnel $WireGuard $false) -ne 0) { exit 5 }
+            } elseif (Get-Service -Name "WireGuardTunnel`$$Tunnel" -ErrorAction SilentlyContinue) {
                 Invoke-WireGuard @("/uninstalltunnelservice", $Tunnel)
             }
             Set-ManualVpn "off"

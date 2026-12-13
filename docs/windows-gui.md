@@ -208,6 +208,10 @@ If auto-connect is set up, your click wins until the PC joins a different
 network. Then auto-connect takes over again. Disconnecting asks first,
 because on public Wi-Fi it leaves your browsing visible to that network.
 
+**VPN rules** lets chosen sites skip the VPN (split tunneling). It needs
+the automatic setup from `setup-vpn.ps1`; see
+[windows-local.md](windows-local.md#letting-some-sites-skip-the-vpn-split-tunneling).
+
 Connecting or disconnecting shows a Windows (UAC) prompt, because only
 Administrators may change WireGuard tunnels. The app itself always runs as
 your normal user; only the small helper `fiersec-admin.ps1` gets
