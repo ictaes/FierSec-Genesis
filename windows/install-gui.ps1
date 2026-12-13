@@ -67,6 +67,23 @@ $cmd.SetValue("", "`"$ps`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidde
 $cmd.Close(); $verb.Close()
 Say "Added Check with FierSec to the right-click menu for files"
 
+# "Open in Windows Sandbox", only on editions that have Windows Sandbox
+# (Pro, Enterprise, Education). If it's turned off, the script offers to
+# turn it on. Home editions don't get the entry at all.
+$sandboxKey = 'SOFTWARE\Classes\*\shell\FierSecSandbox'
+$edition = (Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion").EditionID
+if ($edition -notmatch '^Core') {
+    $verb = [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($sandboxKey)
+    $verb.SetValue("MUIVerb", "Open in Windows Sandbox")
+    $verb.SetValue("Icon", "$Target\fiersec.ico")
+    $cmd = $verb.CreateSubKey("command")
+    $cmd.SetValue("", "`"$ps`" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Target\FierSec-Sandbox.ps1`" -Path `"%1`"")
+    $cmd.Close(); $verb.Close()
+    Say "Added Open in Windows Sandbox to the right-click menu for files"
+} else {
+    try { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree($sandboxKey, $false) } catch { }
+}
+
 if ($NoAutostart) {
     Remove-Item $Startup -ErrorAction SilentlyContinue
 } else {
