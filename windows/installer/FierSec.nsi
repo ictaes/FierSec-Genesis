@@ -6,6 +6,7 @@ Unicode true
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "LogicLib.nsh"
+!include "TextFunc.nsh"
 
 !ifndef VERSION
   !define VERSION "0.1.0"
@@ -94,11 +95,32 @@ Section "-Run setup"
     StrCpy $1 " -NoAutostart"
   ${EndIf}
   DetailPrint "Setting up FierSec. This takes a minute..."
-  nsExec::ExecToLog '${PS} -File "$INSTDIR\setup.ps1"$1'
+  InitPluginsDir
+  Delete "$PLUGINSDIR\result.txt"
+  ; Never wait forever: give up after 10 minutes.
+  nsExec::ExecToLog /TIMEOUT=600000 '${PS} -File "$INSTDIR\setup.ps1" -ResultFile "$PLUGINSDIR\result.txt"$1'
   Pop $0
-  ${If} $0 != 0
-    MessageBox MB_OK|MB_ICONSTOP "Setup didn't finish (code $0). See the details above. Run the installer again, or remove FierSec from Settings > Apps to undo any partial changes."
+  StrCpy $3 ""
+  StrCpy $4 ""
+  ClearErrors
+  FileOpen $2 "$PLUGINSDIR\result.txt" r
+  ${IfNot} ${Errors}
+    FileRead $2 $3
+    FileRead $2 $4
+    FileClose $2
+  ${EndIf}
+  Delete "$PLUGINSDIR\result.txt"
+  ${TrimNewLines} "$3" $3
+  ${TrimNewLines} "$4" $4
+  ${If} $3 != "OK"
+    ${If} $4 == ""
+      StrCpy $4 "Setup stopped unexpectedly (code $0)."
+    ${EndIf}
+    MessageBox MB_OK|MB_ICONSTOP "Setup couldn't finish:$\r$\n$\r$\n$4$\r$\n$\r$\nRun the installer again, or remove FierSec from Settings > Apps to undo any partial changes."
     Abort
+  ${EndIf}
+  ${If} $4 != ""
+    MessageBox MB_OK|MB_ICONINFORMATION "Blocking is on.$\r$\n$\r$\nYour AdGuard Home panel password (user: admin) is:$\r$\n$\r$\n$4$\r$\n$\r$\nThe FierSec app already knows it. Save it in your password manager now (Ctrl+C copies this message); it won't be shown again."
   ${EndIf}
 SectionEnd
 
@@ -106,7 +128,7 @@ Section "Uninstall"
   SetRegView 64
   DetailPrint "Removing FierSec and putting your DNS settings back..."
   ; uninstall.ps1 removes C:\Program Files\FierSec, including this folder.
-  nsExec::ExecToLog '${PS} -File "$INSTDIR\uninstall.ps1"'
+  nsExec::ExecToLog /TIMEOUT=600000 '${PS} -File "$INSTDIR\uninstall.ps1"'
   Pop $0
   DeleteRegKey HKLM "${REGKEY}"
   RMDir /r "$INSTDIR"

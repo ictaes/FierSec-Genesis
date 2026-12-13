@@ -7,38 +7,25 @@
   your settings.
 #>
 [CmdletBinding()]
-param([switch]$NoAutostart)
+param(
+    [switch]$NoAutostart,
+    # The installer reads this back: line 1 is OK or ERROR, line 2 is the
+    # new panel password (first install) or the error. This script shows
+    # no windows itself, since the installer runs it hidden.
+    [string]$ResultFile = ""
+)
 
 $ErrorActionPreference = "Stop"
-. (Join-Path $PSScriptRoot "common.ps1")
-Assert-Admin
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
-$Config = Join-Path $FierSecDir "AdGuardHome\AdGuardHome.yaml"
-
-function Show-Password([string]$password) {
-    $f = New-Object System.Windows.Forms.Form
-    $f.Text = "FierSec Genesis"
-    $f.Font = New-Object System.Drawing.Font("Segoe UI", 9)
-    $f.FormBorderStyle = "FixedDialog"; $f.MaximizeBox = $false; $f.MinimizeBox = $false
-    $f.StartPosition = "CenterScreen"; $f.TopMost = $true
-    $f.ClientSize = New-Object System.Drawing.Size 420, 170
-    $l = New-Object System.Windows.Forms.Label
-    $l.Location = New-Object System.Drawing.Point 16, 14; $l.Size = New-Object System.Drawing.Size 388, 54
-    $l.Text = "Blocking is on. This is your AdGuard Home panel password (user: admin). The FierSec app already knows it. Save it in your password manager; it won't be shown again."
-    $t = New-Object System.Windows.Forms.TextBox
-    $t.Location = New-Object System.Drawing.Point 16, 76; $t.Size = New-Object System.Drawing.Size 388, 26
-    $t.ReadOnly = $true; $t.Text = $password
-    $t.Font = New-Object System.Drawing.Font("Consolas", 11)
-    $b = New-Object System.Windows.Forms.Button
-    $b.Location = New-Object System.Drawing.Point 314, 124; $b.Size = New-Object System.Drawing.Size 90, 30
-    $b.Text = "Done"; $b.DialogResult = "OK"
-    $f.Controls.AddRange(@($l, $t, $b)); $f.AcceptButton = $b
-    $f.Add_Shown({ $t.SelectAll(); $t.Focus() })
-    [void]$f.ShowDialog()
+function Write-Result([string]$status, [string]$detail) {
+    if ($ResultFile) { Set-Content -Path $ResultFile -Value @($status, $detail) -Encoding ASCII }
 }
 
 try {
+    . (Join-Path $PSScriptRoot "common.ps1")
+    Assert-Admin
+    $Config = Join-Path $FierSecDir "AdGuardHome\AdGuardHome.yaml"
+    $password = ""
     if (-not (Test-Path $Config)) {
         Say "Setting up blocking"
         $bytes = New-Object byte[] 18
@@ -57,7 +44,6 @@ try {
             Password = (ConvertTo-SecureString $password -AsPlainText -Force | ConvertFrom-SecureString)
             Tunnel   = "FierSec"
         } | ConvertTo-Json | Set-Content (Join-Path $dir "gui.json")
-        Show-Password $password
     } else {
         Say "Blocking is already set up; updating FierSec's scripts"
         Copy-Item (Join-Path $PSScriptRoot "watchdog.ps1") $FierSecDir -Force
@@ -67,10 +53,11 @@ try {
 
     Say "Installing the FierSec app"
     & (Join-Path $PSScriptRoot "install-gui.ps1") -NoAutostart:$NoAutostart
+    Write-Result "OK" $password
     exit 0
 } catch {
-    $msg = $_.Exception.Message
+    $msg = $_.Exception.Message -replace "[\r\n]+", " "
     Write-Host "[FierSec] Setup failed: $msg" -ForegroundColor Red
-    [void][System.Windows.Forms.MessageBox]::Show("Setup couldn't finish:`n`n$msg", "FierSec Genesis", "OK", "Error")
+    Write-Result "ERROR" $msg
     exit 1
 }
