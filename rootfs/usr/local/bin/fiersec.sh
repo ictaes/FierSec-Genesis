@@ -132,6 +132,8 @@ if $first_run; then
     api filtering/add_url "$(jq -n --arg n "${entry%%|*}" --arg url "${entry#*|}" \
       '{name:$n, url:$url, whitelist:false}')" || log "Could not add blocklist ${entry%%|*}"
   done
+  # Refresh lists twice a day (HaGeZi's say they expire after 8 hours).
+  api filtering/config '{"enabled":true,"interval":12}' || log "Could not set the blocklist update interval"
   # HaGeZi Pro already covers AdGuard Home's own starter list.
   api filtering/remove_url '{"url":"https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt","whitelist":false}' \
     || log "Could not remove the AdGuard DNS filter"

@@ -19,7 +19,9 @@ function Protect-Folder($path) {
 
 # Registers a scheduled task that runs $script as SYSTEM at boot, on every
 # network connect or disconnect, and optionally every $repeatMinutes.
-function Register-FierSecTask([string]$name, [string]$script, [int]$repeatMinutes = 0) {
+# -UsersCanRun lets any signed-in user start the task (not change it), so
+# the tray app can ask for a check without a UAC prompt.
+function Register-FierSecTask([string]$name, [string]$script, [int]$repeatMinutes = 0, [switch]$UsersCanRun) {
     $esc = [Security.SecurityElement]
     $query = '<QueryList><Query Id="0" Path="Microsoft-Windows-NetworkProfile/Operational">' +
              '<Select Path="Microsoft-Windows-NetworkProfile/Operational">' +
@@ -30,11 +32,13 @@ function Register-FierSecTask([string]$name, [string]$script, [int]$repeatMinute
                   "<StopAtDurationEnd>false</StopAtDurationEnd></Repetition>" +
                   "<StartBoundary>2026-01-01T00:00:00</StartBoundary><Enabled>true</Enabled></TimeTrigger>"
     }
+    $sd = ""
+    if ($UsersCanRun) { $sd = "<SecurityDescriptor>D:(A;;FA;;;BA)(A;;FA;;;SY)(A;;GRGX;;;AU)</SecurityDescriptor>" }
     $cmdArgs = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$script`""
     $xml = @"
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>FierSec Genesis: $($esc::Escape($name))</Description></RegistrationInfo>
+  <RegistrationInfo><Description>FierSec Genesis: $($esc::Escape($name))</Description>$sd</RegistrationInfo>
   <Triggers>
     <BootTrigger><Enabled>true</Enabled><Delay>PT30S</Delay></BootTrigger>
     <EventTrigger><Enabled>true</Enabled><Delay>PT5S</Delay>
@@ -70,16 +74,32 @@ $DefaultBlocklists = [ordered]@{
     # Blocks other encrypted DNS servers, so apps can't skip FierSec.
     "HaGeZi Encrypted DNS"       = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/doh.txt"
 }
+# How often AdGuard Home downloads every list again, in hours. HaGeZi's
+# lists say they expire after 8 hours and OISD's after 1, so twice a day
+# keeps them fresh without hammering the servers.
+$BlocklistUpdateHours = 12
+
+# Optional extra list (off by default, turned on in the app's Blocklists
+# window). Three quarters of OISD Big is already in the HaGeZi lists, so
+# blocklists.ps1 keeps only the rest in a local file and AdGuard Home loads
+# that file instead of the whole list.
+$OisdBigUrl     = "https://big.oisd.nl"
+$OisdExtrasName = "OISD Big (extras only)"
+$OisdExtrasFlag = Join-Path $FierSecDir "oisd-extras.on"
+# Readable by every user (the tray app), writable only by Administrators and SYSTEM.
+$StatusDir      = Join-Path $FierSecDir "Status"
+
 # Older defaults that HaGeZi Pro now covers. Removed on update so the same
 # domains aren't loaded twice. They can be added back in the panel.
 $RetiredBlocklists = @(
-    "https://big.oisd.nl"
+    "https://big.oisd.nl"   # the whole list; the optional "extras only" version replaces it
     "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt"   # full TIF, replaced by the Medium version
     "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt"   # AdGuard DNS filter
     "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt"    # its older address
 )
 
-# Adds any missing default blocklist and removes the retired ones.
+# Adds any missing default blocklist, removes the retired ones and makes
+# sure AdGuard Home refreshes them at least every $BlocklistUpdateHours hours.
 # $Invoke is a scriptblock taking (method, path, body) that calls the
 # AdGuard Home API. Returns the number of changes made.
 function Sync-Blocklists([scriptblock]$Invoke) {
@@ -97,5 +117,27 @@ function Sync-Blocklists([scriptblock]$Invoke) {
         try { & $Invoke "Post" "filtering/remove_url" @{ url = $url; whitelist = $false } | Out-Null; $changes++ }
         catch { Write-Warning "Could not remove the old blocklist $url." }
     }
+    # 0 means "never update"; AdGuard Home's own default is 24.
+    $ivl = [int]$status.interval
+    if ($ivl -eq 0 -or $ivl -gt $BlocklistUpdateHours) {
+        try { & $Invoke "Post" "filtering/config" @{ enabled = [bool]$status.enabled; interval = $BlocklistUpdateHours } | Out-Null; $changes++ }
+        catch { Write-Warning "Could not set how often blocklists update. Set it in the panel under Settings > General settings." }
+    }
     return $changes
+}
+
+# Status folder for blocklists.ps1: the tray app runs as a normal user and
+# can't read the rest of $FierSecDir.
+function Initialize-StatusDir {
+    New-Item -ItemType Directory -Path $StatusDir -Force | Out-Null
+    icacls $StatusDir /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" | Out-Null
+}
+
+# Installs the blocklist checker (blocklists.ps1) and its task: at boot, on
+# network changes and every 6 hours, as SYSTEM.
+function Install-BlocklistTask([string]$from) {
+    Copy-Item (Join-Path $from "blocklists.ps1") $FierSecDir -Force
+    Initialize-StatusDir
+    Register-FierSecTask "Blocklists" (Join-Path $FierSecDir "blocklists.ps1") 360 -UsersCanRun
+    Start-ScheduledTask -TaskPath "\FierSec\" -TaskName "Blocklists" -ErrorAction SilentlyContinue
 }

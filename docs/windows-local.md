@@ -3,9 +3,11 @@
 This runs AdGuard Home as a background service on your PC and points
 Windows DNS at it. Every app on the PC gets:
 
-- **Ad and tracker blocking:** HaGeZi Multi Pro, which covers what the
-  AdGuard DNS filter and OISD Big did with fewer broken sites. Updating from
-  an older FierSec swaps those two out for it.
+- **Ad and tracker blocking:** HaGeZi Multi Pro, which replaced the AdGuard
+  DNS filter and OISD Big with fewer broken sites. Updating from an older
+  FierSec swaps those two out for it. OISD Big can be added back as
+  "extras only" in the app's Blocklists window (see
+  [windows-gui.md](windows-gui.md#blocklists)).
 - **Malware and phishing blocking:** AdGuard safe browsing and HaGeZi
   Threat Intelligence
 - **Encrypted DNS:** Quad9 and Cloudflare over HTTPS, so your network

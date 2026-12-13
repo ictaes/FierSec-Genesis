@@ -21,6 +21,10 @@
     app-unblock        Remove FierSec's block rules for -Program <path>.
     app-unblock-all    Remove every FierSec app block.
     firewall-on        Turn Windows Firewall on for all network types.
+    oisd-set           Turn the optional "OISD Big (extras only)" blocklist
+                       on or off: -Value on | off. "on" builds its file
+                       right away (blocklists.ps1 -Force); exit 5 if that
+                       fails. The tray app then adds it to AdGuard Home.
 
   Liminary Attack Mode (attack-admin.ps1 has the details):
     attack-on          Cut this PC off the network (except Defender), turn
@@ -53,7 +57,7 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet("vpn-up", "vpn-down", "pause-dns", "start-adguard", "defender-set", "split-set", "app-block", "app-unblock", "app-unblock-all", "firewall-on",
+    [Parameter(Mandatory)][ValidateSet("vpn-up", "vpn-down", "pause-dns", "start-adguard", "defender-set", "split-set", "app-block", "app-unblock", "app-unblock-all", "firewall-on", "oisd-set",
         "attack-on", "attack-off", "attack-reapply", "attack-offline-scan", "attack-kill", "attack-quarantine",
         "attack-unquarantine", "attack-qdelete", "attack-startup-off", "attack-startup-on", "attack-fix")][string]$Action,
     [string]$Tunnel = "FierSec",
@@ -211,6 +215,25 @@ try {
             $p = Get-MpPreference
             $now = switch ($Setting) { "cfa" { $p.EnableControlledFolderAccess } "pua" { $p.PUAProtection } "network" { $p.EnableNetworkProtection } }
             if ([int]$now -ne $v) { exit 5 }
+        }
+        "oisd-set" {
+            if (-not $Value) { exit 4 }
+            $flag = Join-Path $FierSecDir "oisd-extras.on"
+            $checker = Join-Path $FierSecDir "blocklists.ps1"
+            if (-not (Test-Path $checker)) { exit 5 }
+            if ($Value -eq "on") {
+                New-Item -ItemType File -Path $flag -Force | Out-Null
+            } else {
+                Remove-Item $flag -Force -ErrorAction SilentlyContinue
+            }
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $checker -Force
+            $st = Get-Content (Join-Path $FierSecDir "Status\blocklists.json") -Raw | ConvertFrom-Json
+            if ($Value -eq "on") {
+                if ($st.oisd.error -or -not (Test-Path -LiteralPath $st.oisd.path)) { exit 5 }
+            } elseif ($st.oisd.path -and -not $st.oisd.listed) {
+                # Only once AdGuard Home no longer uses it.
+                Remove-Item -LiteralPath $st.oisd.path -Force -ErrorAction SilentlyContinue
+            }
         }
         "start-adguard" {
             Start-Service -Name "AdGuardHome"

@@ -21,7 +21,8 @@ function Write-Result([string]$status, [string]$detail) {
     if ($ResultFile) { Set-Content -Path $ResultFile -Value @($status, $detail) -Encoding ASCII }
 }
 
-# Brings an existing install's blocklists up to the current defaults, using
+# Brings an existing install's blocklists up to the current defaults (and
+# makes AdGuard Home refresh them every 12 hours), using
 # the panel password the tray app saved. The password is encrypted for the
 # Windows account that installed FierSec, so this is skipped (with a note)
 # when a different account runs the update. Never fails the update.
@@ -77,6 +78,8 @@ try {
         if (Test-Path (Join-Path $vpnDir "vpn-auto.ps1")) {
             Copy-Item (Join-Path $PSScriptRoot "vpn-auto.ps1"), (Join-Path $PSScriptRoot "vpn-split.ps1") $vpnDir -Force
         }
+        Copy-Item (Join-Path $PSScriptRoot "common.ps1") $FierSecDir -Force
+        Install-BlocklistTask $PSScriptRoot
         Update-Blocklists
     }
 

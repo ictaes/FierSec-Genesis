@@ -173,6 +173,10 @@ $watchdog = Join-Path $FierSecDir "watchdog.ps1"
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $watchdog
 Register-FierSecTask "Watchdog" $watchdog 2
 
+# Checks that blocklists really update and builds the optional OISD extras.
+Copy-Item (Join-Path $PSScriptRoot "common.ps1") $FierSecDir -Force
+Install-BlocklistTask $PSScriptRoot
+
 Write-Host ""
 Say "Done. Ad, tracker, malware and phishing blocking is on."
 Say "Panel: $Panel  (user: $AdminUser)"
