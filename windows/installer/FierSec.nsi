@@ -7,6 +7,7 @@ Unicode true
 !include "x64.nsh"
 !include "LogicLib.nsh"
 !include "TextFunc.nsh"
+!include "Sections.nsh"
 
 !ifndef VERSION
   !define VERSION "0.1.0"
@@ -56,13 +57,6 @@ VIAddVersionKey "LegalCopyright" "FierSec Genesis"
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
-Function .onInit
-  ${IfNot} ${RunningX64}
-    MessageBox MB_OK|MB_ICONSTOP "FierSec Genesis needs 64-bit Windows."
-    Abort
-  ${EndIf}
-  SetRegView 64
-FunctionEnd
 
 Section "FierSec blocking and app" SecMain
   SectionIn RO
@@ -116,10 +110,11 @@ Section "-Run setup"
     ${If} $4 == ""
       StrCpy $4 "Setup stopped unexpectedly (code $0)."
     ${EndIf}
-    MessageBox MB_OK|MB_ICONSTOP "Setup couldn't finish:$\r$\n$\r$\n$4$\r$\n$\r$\nRun the installer again, or remove FierSec from Settings > Apps to undo any partial changes."
+    MessageBox MB_OK|MB_ICONSTOP "Setup couldn't finish:$\r$\n$\r$\n$4$\r$\n$\r$\nRun the installer again, or remove FierSec from Settings > Apps to undo any partial changes." /SD IDOK
     Abort
   ${EndIf}
   ${If} $4 != ""
+  ${AndIfNot} ${Silent}
     MessageBox MB_OK|MB_ICONINFORMATION "Blocking is on.$\r$\n$\r$\nYour AdGuard Home panel password (user: admin) is:$\r$\n$\r$\n$4$\r$\n$\r$\nThe FierSec app already knows it. Save it in your password manager now (Ctrl+C copies this message); it won't be shown again."
   ${EndIf}
 SectionEnd
@@ -134,3 +129,19 @@ Section "Uninstall"
   RMDir /r "$INSTDIR"
   RMDir "$PROGRAMFILES64\FierSec"
 SectionEnd
+
+Function .onInit
+  ${IfNot} ${RunningX64}
+    MessageBox MB_OK|MB_ICONSTOP "FierSec Genesis needs 64-bit Windows." /SD IDOK
+    Abort
+  ${EndIf}
+  SetRegView 64
+  ; Updating: keep the earlier choice about starting at sign-in.
+  ReadRegStr $0 HKLM "${REGKEY}" "DisplayVersion"
+  ${If} $0 != ""
+    SetShellVarContext all
+    ${IfNot} ${FileExists} "$SMSTARTUP\FierSec Genesis.lnk"
+      !insertmacro UnselectSection ${SecAutostart}
+    ${EndIf}
+  ${EndIf}
+FunctionEnd

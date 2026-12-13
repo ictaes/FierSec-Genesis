@@ -1,9 +1,9 @@
 #!/bin/sh
-# Builds dist/FierSecGenesis-Setup.exe. Needs NSIS 3 (apt install nsis, or
+# Builds dist/FierSecGenesis-Setup.exe (version from ../VERSION unless given). Needs NSIS 3 (apt install nsis, or
 # choco install nsis on Windows with Git Bash).
 set -eu
 cd "$(dirname "$0")"
-VERSION="${1:-0.1.0}"
+VERSION="${1:-$(cat ../VERSION)}"
 rm -rf stage dist
 mkdir -p stage/gui dist
 cp ../*.ps1 stage/
@@ -23,4 +23,4 @@ for arch in amd64 arm64; do
 done
 makensis -V2 -DVERSION="$VERSION" -DSTAGE=stage -DOUTFILE=dist/FierSecGenesis-Setup.exe FierSec.nsi
 rm -rf stage
-sha256sum dist/FierSecGenesis-Setup.exe
+(cd dist && sha256sum FierSecGenesis-Setup.exe > FierSecGenesis-Setup.exe.sha256 && cat FierSecGenesis-Setup.exe.sha256)

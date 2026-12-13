@@ -50,6 +50,22 @@ Either way the password is kept encrypted with your Windows account
 (DPAPI) in `%APPDATA%\FierSec\gui.json`, and only ever sent to the panel
 on this PC.
 
+## Updates
+
+When a new version is out, the app shows a notification and a green
+**Update to x.y.z** link at the bottom of its window. Click it, say yes to
+the Windows prompt, and FierSec updates in place: settings, password and
+blocking stay as they are, and the app reopens by itself. **Check for
+updates** in the same spot checks right away; it also checks by itself
+every 12 hours.
+
+Updates come from this repo's GitHub Releases. The app checks each
+download against the SHA-256 published with it before running it.
+
+For maintainers: bump `windows/VERSION` in a pull request. When it's
+merged to main, GitHub Actions builds the installer and publishes the
+release.
+
 ## VPN
 
 The app connects and disconnects the tunnel that `setup-vpn.ps1` made

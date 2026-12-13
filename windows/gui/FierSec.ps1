@@ -61,6 +61,8 @@ $SettingsDir  = Join-Path $env:APPDATA "FierSec"
 $SettingsFile = Join-Path $SettingsDir "gui.json"
 $PauseMinutes = 5
 $PollSeconds  = 3
+$UpdateRepo   = "ictaes/FierSec-Genesis"   # new versions come from this repo's GitHub Releases
+$UninstallKey = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\FierSecGenesis"
 
 # ---------- Settings (password encrypted for this Windows user with DPAPI) ----------
 function Load-Settings {
@@ -373,8 +375,9 @@ $btnVpn = Add-Button $vpn ($CW - 132) 21 116 34 "Connect" $true
 
 # Footer.
 $y = $y + 76 + 10
-$lnkSettings = Add-Link $form $M $y 80 20 "Settings"
-$lblUpdated = Add-Label $form ($M + 90) $y ($CW - 90) 20 "" $fontSmall $C.Muted
+$lnkSettings = Add-Link $form $M $y 64 20 "Settings"
+$lnkUpdate = Add-Link $form ($M + 70) $y 150 20 "Check for updates"
+$lblUpdated = Add-Label $form ($M + 224) $y ($CW - 224) 20 "" $fontSmall $C.Muted
 $lblUpdated.TextAlign = "MiddleRight"
 $form.ClientSize = New-Object System.Drawing.Size $W, ($y + 20 + $M)
 
@@ -590,6 +593,104 @@ function Refresh-All([switch]$WithStats) {
     Update-Ui
 }
 
+# ---------- Updates (GitHub Releases, installer checked against its SHA-256) ----------
+$script:Update = $null          # newer release found, if any
+$script:UpdateNotified = ""
+
+function Get-InstalledVersion {
+    try { return [version](Get-ItemPropertyValue $UninstallKey "DisplayVersion" -ErrorAction Stop) } catch { return $null }
+}
+
+function Invoke-GitHub([string]$url) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $req = [Net.HttpWebRequest]::Create($url)
+    $req.UserAgent = "FierSec-Genesis-Updater"
+    $req.Accept = "application/vnd.github+json"
+    $req.Timeout = 15000
+    $resp = $req.GetResponse()
+    try { return (New-Object IO.StreamReader($resp.GetResponseStream())).ReadToEnd() } finally { $resp.Close() }
+}
+
+function Get-LatestRelease {
+    $r = Invoke-GitHub "https://api.github.com/repos/$UpdateRepo/releases/latest" | ConvertFrom-Json
+    $exe = $r.assets | Where-Object { $_.name -eq "FierSecGenesis-Setup.exe" } | Select-Object -First 1
+    $sha = $r.assets | Where-Object { $_.name -eq "FierSecGenesis-Setup.exe.sha256" } | Select-Object -First 1
+    if (-not $exe -or -not $sha) { return $null }
+    return [pscustomobject]@{
+        Version = [version]($r.tag_name.TrimStart("v"))
+        ExeUrl  = $exe.browser_download_url
+        ShaUrl  = $sha.browser_download_url
+    }
+}
+
+function Set-UpdateLink {
+    if ($script:Update) {
+        $lnkUpdate.Text = "Update to $($script:Update.Version)"
+        $lnkUpdate.LinkColor = $Green; $lnkUpdate.ActiveLinkColor = $Green
+    } else {
+        $lnkUpdate.Text = "Check for updates"
+        $lnkUpdate.LinkColor = $lnkSettings.LinkColor; $lnkUpdate.ActiveLinkColor = $lnkSettings.LinkColor
+    }
+}
+
+function Check-Updates([switch]$Manual) {
+    $installed = Get-InstalledVersion
+    if (-not $installed) {
+        if ($Manual) { [void][System.Windows.Forms.MessageBox]::Show("Updates work when FierSec is installed with FierSecGenesis-Setup.exe.", $AppName, "OK", "Information") }
+        return
+    }
+    if ($Manual) { $lnkUpdate.Text = "Checking..."; [System.Windows.Forms.Application]::DoEvents() }
+    try {
+        $latest = Get-LatestRelease
+        if ($latest -and $latest.Version -gt $installed) { $script:Update = $latest } else { $script:Update = $null }
+    } catch {
+        Set-UpdateLink
+        if ($Manual) { [void][System.Windows.Forms.MessageBox]::Show("Couldn't check for updates: $($_.Exception.Message)", $AppName, "OK", "Warning") }
+        return
+    }
+    Set-UpdateLink
+    if ($script:Update -and $script:UpdateNotified -ne "$($script:Update.Version)") {
+        $script:UpdateNotified = "$($script:Update.Version)"
+        Notify "FierSec $($script:Update.Version) is available. Open FierSec and click Update." "Info"
+    }
+    if ($Manual -and -not $script:Update) {
+        [void][System.Windows.Forms.MessageBox]::Show("You have the latest version ($installed).", $AppName, "OK", "Information")
+    }
+}
+
+function Install-Update {
+    $u = $script:Update
+    $r = [System.Windows.Forms.MessageBox]::Show(
+        "Update FierSec to $($u.Version)?`n`nYour settings are kept and blocking stays on. Windows will ask for permission, then FierSec reopens by itself.",
+        $AppName, "YesNo", "Question")
+    if ($r -ne "Yes") { return }
+    $lnkUpdate.Text = "Downloading..."; $lnkUpdate.Enabled = $false
+    [System.Windows.Forms.Application]::DoEvents()
+    try {
+        $dir = Join-Path $env:TEMP "FierSecUpdate"
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $exe = Join-Path $dir "FierSecGenesis-Setup-$($u.Version).exe"
+        $wc = New-Object Net.WebClient
+        $wc.Headers["User-Agent"] = "FierSec-Genesis-Updater"
+        $wc.DownloadFile($u.ExeUrl, $exe)
+        $expected = (($wc.DownloadString($u.ShaUrl)).Trim() -split "\s+")[0].ToLower()
+        $actual = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+        if ($expected -ne $actual) {
+            Remove-Item $exe -Force -ErrorAction SilentlyContinue
+            throw "The download didn't match its published checksum, so it wasn't installed."
+        }
+        # /S = quiet update. The installer closes this app and starts the new one.
+        Start-Process -FilePath $exe -ArgumentList "/S" -Verb RunAs
+        $lnkUpdate.Text = "Installing..."
+    } catch {
+        Set-UpdateLink
+        if ($_.Exception.Message -match "cancel") { return }   # said no to the Windows prompt
+        [void][System.Windows.Forms.MessageBox]::Show("Couldn't update: $($_.Exception.Message)", $AppName, "OK", "Error")
+    } finally {
+        $lnkUpdate.Enabled = $true
+    }
+}
+
 # ---------- Actions ----------
 function Set-Protection([bool]$enabled, [int]$minutes = 0) {
     try {
@@ -745,6 +846,7 @@ $btnPause.Add_Click({ $pauseMenu.Show($btnPause, (New-Object System.Drawing.Poin
 $btnPanel.Add_Click({ Open-Panel })
 $btnVpn.Add_Click({ Do-Vpn })
 $lnkSettings.Add_LinkClicked({ Show-Settings })
+$lnkUpdate.Add_LinkClicked({ if ($script:Update) { Install-Update } else { Check-Updates -Manual } })
 $lnkWifi.Add_LinkClicked({ Do-WifiPause })
 $miWifi.Add_Click({ Do-WifiPause })
 
@@ -782,6 +884,8 @@ $timer.Add_Tick({
     # Status every few seconds; stats every 30 seconds, and only while the window is open.
     $withStats = $form.Visible -and ($script:Tick % 10 -eq 0)
     Refresh-All -WithStats:$withStats
+    # Look for a new version shortly after start, then every 12 hours.
+    if ($script:Tick % 14400 -eq 5) { Check-Updates }
 })
 
 # ---------- Start ----------
