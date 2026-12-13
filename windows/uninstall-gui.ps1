@@ -21,5 +21,7 @@ Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
 $name = "FierSec Genesis.lnk"
 Remove-Item (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\$name") -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\StartUp\$name") -ErrorAction SilentlyContinue
+# "Check with FierSec" in Explorer's right-click menu
+try { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree('SOFTWARE\Classes\*\shell\FierSecCheck', $false) } catch { }
 Remove-Item (Join-Path $env:ProgramFiles "FierSec\Gui") -Recurse -Force -ErrorAction SilentlyContinue
 Write-Host "[FierSec] Tray app removed. Your saved settings are in $env:APPDATA\FierSec (delete that folder to forget the password)." -ForegroundColor Cyan
