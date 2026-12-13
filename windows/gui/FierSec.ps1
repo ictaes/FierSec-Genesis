@@ -1,0 +1,1087 @@
+<#
+.SYNOPSIS
+  FierSec Genesis tray app. Shows whether ad and malware blocking is on,
+  lets you turn it off or pause it, shows what was blocked, and connects or
+  disconnects the WireGuard VPN.
+
+  Runs as your normal user. Actions that need Administrator rights (VPN on
+  or off, starting the blocking service) go through a UAC prompt.
+
+  Started by the shortcuts that install-gui.ps1 creates. To run it by hand:
+    powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File .\FierSec.ps1
+  -Background starts it in the tray without opening the window (used at
+  sign-in). Starting it again while it runs opens the running copy.
+#>
+[CmdletBinding()]
+param([switch]$Background)
+
+$ErrorActionPreference = "Stop"
+$LogFile = Join-Path $env:LOCALAPPDATA "FierSec\app-error.log"
+
+# The app has no console, so write any crash to a log and say so.
+trap {
+    $text = "$(Get-Date -Format s) $($_.Exception.Message)`r`n$($_.InvocationInfo.PositionMessage)`r`n$($_.ScriptStackTrace)`r`n"
+    try {
+        New-Item -ItemType Directory -Path (Split-Path $LogFile) -Force | Out-Null
+        Add-Content -Path $LogFile -Value $text
+    } catch { }
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        [void][System.Windows.Forms.MessageBox]::Show("FierSec couldn't start:`n`n$($_.Exception.Message)`n`nDetails were saved to $LogFile", "FierSec Genesis", "OK", "Error")
+    } catch { }
+    exit 1
+}
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+[System.Windows.Forms.Application]::EnableVisualStyles()
+
+# Sharp text on high-DPI screens, and a dark title bar in dark mode.
+$script:Native = $null
+try {
+    $script:Native = Add-Type -Name FierSecNative -Namespace FierSec -PassThru -MemberDefinition @"
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+[System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(System.IntPtr hwnd, int attr, ref int value, int size);
+public static void DarkTitleBar(System.IntPtr hwnd) { int on = 1; DwmSetWindowAttribute(hwnd, 20, ref on, 4); }
+"@
+    [void]$script:Native::SetProcessDPIAware()
+} catch { }
+
+# ---------- One copy only; starting it again opens the running copy ----------
+$script:ShowSignal = New-Object System.Threading.EventWaitHandle($false, "AutoReset", "Local\FierSecGenesisShow")
+$createdNew = $false
+$script:Mutex = New-Object System.Threading.Mutex($true, "Local\FierSecGenesisTray", [ref]$createdNew)
+if (-not $createdNew) {
+    if (-not $Background) { [void]$script:ShowSignal.Set() }
+    exit 0
+}
+
+$AppName      = "FierSec Genesis"
+$AdminHelper  = Join-Path $PSScriptRoot "fiersec-admin.ps1"
+$SettingsDir  = Join-Path $env:APPDATA "FierSec"
+$SettingsFile = Join-Path $SettingsDir "gui.json"
+$PauseMinutes = 5
+$PollSeconds  = 3
+$UpdateRepo   = "ictaes/FierSec-Genesis"   # new versions come from this repo's GitHub Releases
+$UninstallKey = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\FierSecGenesis"
+
+# ---------- Settings (password encrypted for this Windows user with DPAPI) ----------
+function Load-Settings {
+    $s = [pscustomobject]@{ Panel = "http://127.0.0.1:3080"; User = "admin"; Password = ""; Tunnel = "FierSec" }
+    if (Test-Path $SettingsFile) {
+        try {
+            $saved = Get-Content $SettingsFile -Raw | ConvertFrom-Json
+            foreach ($k in "Panel", "User", "Tunnel") { if ($saved.$k) { $s.$k = $saved.$k } }
+            if ($saved.Password) {
+                $secure = ConvertTo-SecureString $saved.Password
+                $s.Password = [Runtime.InteropServices.Marshal]::PtrToStringBSTR(
+                    [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure))
+            }
+        } catch { }
+    }
+    return $s
+}
+
+function Save-Settings($s) {
+    New-Item -ItemType Directory -Path $SettingsDir -Force | Out-Null
+    $enc = ""
+    if ($s.Password) { $enc = ConvertTo-SecureString $s.Password -AsPlainText -Force | ConvertFrom-SecureString }
+    [pscustomobject]@{ Panel = $s.Panel; User = $s.User; Password = $enc; Tunnel = $s.Tunnel } |
+        ConvertTo-Json | Set-Content $SettingsFile
+}
+
+$script:Settings = Load-Settings
+
+# ---------- AdGuard Home API (localhost only, never through a proxy) ----------
+function Invoke-Agh([string]$Method, [string]$Path, $Body = $null) {
+    $req = [Net.HttpWebRequest]::Create("$($script:Settings.Panel)/control/$Path")
+    $req.Method = $Method
+    $req.Proxy = $null
+    $req.Timeout = 3000
+    $req.ReadWriteTimeout = 3000
+    $pair = "$($script:Settings.User):$($script:Settings.Password)"
+    $req.Headers["Authorization"] = "Basic " + [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($pair))
+    if ($null -ne $Body) {
+        $bytes = [Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Compress))
+        $req.ContentType = "application/json"
+        $req.ContentLength = $bytes.Length
+        $stream = $req.GetRequestStream(); $stream.Write($bytes, 0, $bytes.Length); $stream.Close()
+    }
+    $resp = $req.GetResponse()
+    try {
+        $isJson = $resp.ContentType -like "*json*"
+        $text = (New-Object IO.StreamReader($resp.GetResponseStream())).ReadToEnd()
+    } finally { $resp.Close() }
+    if ($isJson -and $text.Trim()) { return $text | ConvertFrom-Json }   # some calls just answer "OK"
+}
+
+# Returns "ok", "auth" (wrong password) or "down" (not reachable).
+function Get-AghError($err) {
+    $ex = $err.Exception
+    while ($ex -and -not ($ex -is [Net.WebException])) { $ex = $ex.InnerException }
+    if ($ex -and $ex.Response -and [int]$ex.Response.StatusCode -in 401, 403) { return "auth" }
+    return "down"
+}
+
+# ---------- Elevated actions ----------
+function Invoke-Admin([string]$Action, [string]$Tunnel = "", [string[]]$Extra = @()) {
+    $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", "`"$AdminHelper`"", "-Action", $Action)
+    if ($Tunnel) { $argList += @("-Tunnel", $Tunnel) }
+    $argList += $Extra
+    try {
+        $p = Start-Process -FilePath "powershell.exe" -ArgumentList $argList -Verb RunAs -Wait -PassThru -WindowStyle Hidden
+        return $p.ExitCode
+    } catch {
+        return -1   # UAC prompt was declined
+    }
+}
+
+
+# ---------- Theme: follows Windows light or dark mode ----------
+$script:Dark = $false
+try {
+    $v = Get-ItemPropertyValue "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" "AppsUseLightTheme" -ErrorAction Stop
+    $script:Dark = ($v -eq 0)
+} catch { }
+
+function Rgb([int]$r, [int]$g, [int]$b) { return [System.Drawing.Color]::FromArgb($r, $g, $b) }
+$Green = Rgb 22 163 74
+$Amber = Rgb 217 119 6
+$Red   = Rgb 220 38 38
+$Grey  = Rgb 107 114 128
+$Blue  = Rgb 37 99 235
+$White = [System.Drawing.Color]::White
+if ($script:Dark) {
+    $C = @{ Bg = (Rgb 17 19 24); Card = (Rgb 28 31 38); Text = (Rgb 243 244 246); Muted = (Rgb 156 163 175); Border = (Rgb 42 46 55); Track = (Rgb 42 46 55); Hover = (Rgb 38 42 51) }
+} else {
+    $C = @{ Bg = (Rgb 243 244 246); Card = $White; Text = (Rgb 17 24 39); Muted = (Rgb 107 114 128); Border = (Rgb 229 231 235); Track = (Rgb 229 231 235); Hover = (Rgb 243 244 246) }
+}
+
+# ---------- Shield artwork (drawn here, so there are no image files to ship) ----------
+# The mark inside differs by state (tick, pause bars, cross, dash), so the
+# state is clear without relying on colour alone.
+function New-ShieldBitmap([int]$size, [System.Drawing.Color]$fill, [System.Drawing.Color]$ink, [string]$mark) {
+    $bmp = New-Object System.Drawing.Bitmap $size, $size
+    $g = [System.Drawing.Graphics]::FromImage($bmp)
+    $g.SmoothingMode = "AntiAlias"
+    $s = $size / 32.0
+    function P([double]$x, [double]$y) { New-Object System.Drawing.PointF ([float]($x * $s)), ([float]($y * $s)) }
+    $g.FillPolygon((New-Object System.Drawing.SolidBrush $fill), [System.Drawing.PointF[]]@(
+        (P 16 1), (P 29 5.5), (P 28 17), (P 16 31), (P 4 17), (P 3 5.5)))
+    $pen = New-Object System.Drawing.Pen $ink, ([float](3 * $s))
+    $pen.StartCap = "Round"; $pen.EndCap = "Round"; $pen.LineJoin = "Round"
+    switch ($mark) {
+        "tick"  { $g.DrawLines($pen, [System.Drawing.PointF[]]@((P 10.5 16), (P 14.5 20.5), (P 21.5 11.5))) }
+        "pause" { $g.DrawLine($pen, (P 13 11), (P 13 21)); $g.DrawLine($pen, (P 19 11), (P 19 21)) }
+        "cross" { $g.DrawLine($pen, (P 11.5 11.5), (P 20.5 20.5)); $g.DrawLine($pen, (P 20.5 11.5), (P 11.5 20.5)) }
+        default { $g.DrawLine($pen, (P 11.5 16), (P 20.5 16)) }
+    }
+    $g.Dispose()
+    return $bmp
+}
+$Looks = @{
+    on      = @{ Color = $Green; Mark = "tick" }
+    paused  = @{ Color = $Amber; Mark = "pause" }
+    off     = @{ Color = $Red;   Mark = "cross" }
+    unknown = @{ Color = $Grey;  Mark = "dash" }
+}
+$Icons = @{}; $HeroArt = @{}
+foreach ($k in $Looks.Keys) {
+    $Icons[$k]   = [System.Drawing.Icon]::FromHandle((New-ShieldBitmap 32 $Looks[$k].Color $White $Looks[$k].Mark).GetHicon())
+    $HeroArt[$k] = New-ShieldBitmap 52 $White $Looks[$k].Color $Looks[$k].Mark
+}
+
+# ---------- Building blocks ----------
+$FontFace = "Segoe UI"
+function New-Font([float]$size, [string]$style = "Regular", [string]$face = $FontFace) {
+    return New-Object System.Drawing.Font($face, $size, [System.Drawing.FontStyle]$style)
+}
+$font      = New-Font 9
+$fontSmall = New-Font 8.25
+$fontTitle = New-Font 15 "Regular" "Segoe UI Semibold"
+$fontNum   = New-Font 16 "Regular" "Segoe UI Semibold"
+$fontHead  = New-Font 10.5 "Regular" "Segoe UI Semibold"
+
+function Add-Control($parent, $type, [int]$x, [int]$y, [int]$w, [int]$h, [string]$text = "") {
+    $c = New-Object "System.Windows.Forms.$type"
+    $c.Location = New-Object System.Drawing.Point $x, $y
+    $c.Size = New-Object System.Drawing.Size $w, $h
+    if ($text) { $c.Text = $text }
+    $parent.Controls.Add($c)
+    return $c
+}
+
+function Add-Label($parent, [int]$x, [int]$y, [int]$w, [int]$h, [string]$text, $fnt = $font, $color = $C.Text) {
+    $l = Add-Control $parent "Label" $x $y $w $h $text
+    $l.Font = $fnt; $l.ForeColor = $color; $l.BackColor = [System.Drawing.Color]::Transparent
+    $l.AutoEllipsis = $true
+    return $l
+}
+
+# A white or dark card with a 1px border.
+function Add-Card($parent, [int]$x, [int]$y, [int]$w, [int]$h) {
+    $p = Add-Control $parent "Panel" $x $y $w $h
+    $p.BackColor = $C.Card
+    $p.Add_Paint({
+        param($s, $e)
+        $pen = New-Object System.Drawing.Pen $C.Border
+        $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1)
+        $pen.Dispose()
+    })
+    return $p
+}
+
+# Flat button. Primary = filled with the accent colour; otherwise outlined.
+function Add-Button($parent, [int]$x, [int]$y, [int]$w, [int]$h, [string]$text, [bool]$primary = $false) {
+    $b = Add-Control $parent "Button" $x $y $w $h $text
+    $b.FlatStyle = "Flat"
+    $b.Font = $font
+    $b.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $b.UseVisualStyleBackColor = $false
+    Set-ButtonStyle $b $primary $Blue
+    return $b
+}
+function Set-ButtonStyle($b, [bool]$primary, [System.Drawing.Color]$accent) {
+    if ($primary) {
+        $b.BackColor = $accent; $b.ForeColor = $White
+        $b.FlatAppearance.BorderColor = $accent
+        $b.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb([Math]::Max(0, $accent.R - 20), [Math]::Max(0, $accent.G - 20), [Math]::Max(0, $accent.B - 20))
+    } else {
+        $b.BackColor = $C.Card; $b.ForeColor = $C.Text
+        $b.FlatAppearance.BorderColor = $C.Border
+        $b.FlatAppearance.MouseOverBackColor = $C.Hover
+    }
+    $b.FlatAppearance.MouseDownBackColor = $b.FlatAppearance.MouseOverBackColor
+}
+
+function Add-Link($parent, [int]$x, [int]$y, [int]$w, [int]$h, [string]$text) {
+    $l = Add-Control $parent "LinkLabel" $x $y $w $h $text
+    $l.Font = $font
+    $l.LinkBehavior = "HoverUnderline"
+    $l.LinkColor = if ($script:Dark) { Rgb 96 165 250 } else { $Blue }
+    $l.ActiveLinkColor = $l.LinkColor
+    $l.BackColor = [System.Drawing.Color]::Transparent
+    return $l
+}
+
+# A small round dot, for the VPN state.
+function Add-Dot($parent, [int]$x, [int]$y) {
+    $d = Add-Control $parent "Panel" $x $y 12 12
+    $d.BackColor = $parent.BackColor
+    $d.Tag = $Grey
+    $d.Add_Paint({
+        param($s, $e)
+        $e.Graphics.SmoothingMode = "AntiAlias"
+        $e.Graphics.FillEllipse((New-Object System.Drawing.SolidBrush $s.Tag), 1, 1, $s.Width - 3, $s.Height - 3)
+    })
+    return $d
+}
+
+function Set-DarkTitleBar($f) {
+    if (-not $script:Dark) { return }
+    $f.Add_HandleCreated({
+        param($s, $e)
+        try { if ($script:Native) { $script:Native::DarkTitleBar($s.Handle) } } catch { }
+    })
+}
+
+# ---------- Window ----------
+$W = 400            # client width; everything below is laid out at 100% scale
+$M = 16             # outer margin
+$CW = $W - 2 * $M   # card width
+
+$form = New-Object System.Windows.Forms.Form
+$form.AutoScaleDimensions = New-Object System.Drawing.SizeF 96, 96
+$form.AutoScaleMode = "Dpi"
+$form.Text = $AppName
+$form.Icon = $Icons.unknown
+$form.Font = $font
+$form.FormBorderStyle = "FixedSingle"
+$form.MaximizeBox = $false
+$form.StartPosition = "Manual"
+$form.ClientSize = New-Object System.Drawing.Size $W, 604
+$form.BackColor = $C.Bg
+$form.ForeColor = $C.Text
+$form.ShowInTaskbar = $true
+Set-DarkTitleBar $form
+
+# Status card: big coloured banner that says, in words, whether you're safe.
+$hero = Add-Control $form "Panel" $M $M $CW 96
+$hero.BackColor = $Grey
+$heroPic = Add-Control $hero "PictureBox" 18 22 52 52
+$heroPic.BackColor = [System.Drawing.Color]::Transparent
+$heroPic.Image = $HeroArt.unknown
+$lblProt = Add-Label $hero 84 20 ($CW - 100) 32 "Checking..." $fontTitle $White
+$lblProtDetail = Add-Label $hero 86 52 ($CW - 100) 36 "" $font $White
+
+# Actions under the status card.
+$y = $M + 96 + 10
+$bw = [int](($CW - 16) / 3)
+$btnToggle = Add-Button $form $M $y $bw 34 "Turn off"
+$btnPause  = Add-Button $form ($M + $bw + 8) $y $bw 34 "Pause  $([char]0x25BE)"
+$btnPanel  = Add-Button $form ($M + 2 * ($bw + 8)) $y $bw 34 "Open panel"
+$lnkWifi   = Add-Link $form $M ($y + 42) $CW 20 "Wi-Fi login page won't load?"
+
+$pauseMenu = New-Object System.Windows.Forms.ContextMenuStrip
+$PauseChoices = [ordered]@{ "5 minutes" = 5; "30 minutes" = 30; "1 hour" = 60 }
+foreach ($label in $PauseChoices.Keys) {
+    $item = $pauseMenu.Items.Add("Pause for $label")
+    $item.Tag = $PauseChoices[$label]
+    $item.Add_Click({ param($s, $e) Set-Protection $false ([int]$s.Tag) })
+}
+
+# Stats card.
+$y = $y + 72
+$stats = Add-Card $form $M $y $CW 254
+$lblPeriod = Add-Label $stats 16 12 ($CW - 32) 20 "LAST 24 HOURS" $fontSmall $C.Muted
+$tileW = [int](($CW - 32) / 3)
+$Tiles = @{}
+$i = 0
+foreach ($t in @(
+    @{ k = "blocked"; l = "Blocked" },
+    @{ k = "threats"; l = "Threats stopped" },
+    @{ k = "total";   l = "Lookups" })) {
+    $x = 16 + $i * $tileW
+    $Tiles[$t.k] = Add-Label $stats $x 32 ($tileW - 4) 32 "-" $fontNum $C.Text
+    [void](Add-Label $stats ($x + 2) 64 ($tileW - 4) 18 $t.l $fontSmall $C.Muted)
+    $i++
+}
+$barTrack = Add-Control $stats "Panel" 16 92 ($CW - 32) 6
+$barTrack.BackColor = $C.Track
+# The filled part is drawn, from the share stored in Tag (0 to 1).
+$barTrack.Tag = 0.0
+$barTrack.Add_Paint({
+    param($s, $e)
+    $w = [int]([double]$s.Width * [double]$s.Tag)
+    if ($w -gt 0) { $e.Graphics.FillRectangle((New-Object System.Drawing.SolidBrush $Green), 0, 0, $w, $s.Height) }
+})
+$lblPct = Add-Label $stats 16 102 ($CW - 32) 18 "" $fontSmall $C.Muted
+
+[void](Add-Label $stats 16 130 ($CW - 32) 20 "Most blocked" $fontHead $C.Text)
+$TopRows = @()
+for ($r = 0; $r -lt 5; $r++) {
+    $ry = 154 + $r * 19
+    $name  = Add-Label $stats 16 $ry ($CW - 110) 18 "" $font $C.Text
+    $count = Add-Label $stats ($CW - 92) $ry 76 18 "" $font $C.Muted
+    $count.TextAlign = "TopRight"
+    $TopRows += ,@($name, $count)
+}
+
+# VPN card.
+$y = $y + 254 + 12
+$vpn = Add-Card $form $M $y $CW 76
+$dotVpn = Add-Dot $vpn 16 21
+$lblVpn = Add-Label $vpn 34 14 180 24 "VPN" $fontHead $C.Text
+$lblTunnel = Add-Label $vpn 34 40 200 20 "" $fontSmall $C.Muted
+$btnVpn = Add-Button $vpn ($CW - 132) 21 116 34 "Connect" $true
+
+# Microsoft Defender card.
+$y = $y + 76 + 12
+$def = Add-Card $form $M $y $CW 118
+$dotDef = Add-Dot $def 16 21
+$lblDef = Add-Label $def 34 14 ($CW - 50) 24 "Microsoft Defender" $fontHead $C.Text
+$lblDefInfo = Add-Label $def 34 40 ($CW - 50) 18 "" $fontSmall $C.Muted
+$lblDefThreats = Add-Label $def 34 58 ($CW - 50) 18 "" $fontSmall $C.Muted
+$dbw = [int](($CW - 32 - 16) / 3)
+$btnQuick = Add-Button $def 16 80 $dbw 30 "Quick scan"
+$btnFull  = Add-Button $def (16 + $dbw + 8) 80 $dbw 30 "Full scan"
+$btnDefMore = Add-Button $def (16 + 2 * ($dbw + 8)) 80 $dbw 30 "More  $([char]0x25BE)"
+
+$defMenu = New-Object System.Windows.Forms.ContextMenuStrip
+$miDefUpdate = $defMenu.Items.Add("Update virus definitions")
+[void]$defMenu.Items.Add("-")
+$DefSwitches = [ordered]@{
+    cfa     = "Ransomware protection (controlled folder access)"
+    pua     = "Block potentially unwanted apps"
+    network = "Block dangerous sites in all apps (network protection)"
+}
+$DefItems = @{}
+foreach ($k in $DefSwitches.Keys) {
+    $item = New-Object System.Windows.Forms.ToolStripMenuItem $DefSwitches[$k]
+    $item.Tag = $k
+    $item.Add_Click({ param($s, $e) Set-DefenderSwitch ([string]$s.Tag) (-not $s.Checked) })
+    [void]$defMenu.Items.Add($item)
+    $DefItems[$k] = $item
+}
+[void]$defMenu.Items.Add("-")
+$miDefHistory = $defMenu.Items.Add("Show threat history")
+$miDefOpen = $defMenu.Items.Add("Open Windows Security")
+
+# Footer.
+$y = $y + 118 + 10
+$lnkSettings = Add-Link $form $M $y 64 20 "Settings"
+$lnkUpdate = Add-Link $form ($M + 70) $y 150 20 "Check for updates"
+$lblUpdated = Add-Label $form ($M + 224) $y ($CW - 224) 20 "" $fontSmall $C.Muted
+$lblUpdated.TextAlign = "MiddleRight"
+$form.ClientSize = New-Object System.Drawing.Size $W, ($y + 20 + $M)
+
+# ---------- Tray ----------
+$tray = New-Object System.Windows.Forms.NotifyIcon
+$tray.Icon = $Icons.unknown
+$tray.Text = $AppName
+$tray.Visible = $true
+
+$menu = New-Object System.Windows.Forms.ContextMenuStrip
+$miStatus = $menu.Items.Add("Checking...")
+$miStatus.Enabled = $false
+[void]$menu.Items.Add("-")
+$miOpen   = $menu.Items.Add("Open FierSec")
+$miOpen.Font = New-Object System.Drawing.Font($miOpen.Font, [System.Drawing.FontStyle]::Bold)
+$miToggle = $menu.Items.Add("Turn blocking off")
+$miPause  = New-Object System.Windows.Forms.ToolStripMenuItem "Pause blocking"
+foreach ($label in $PauseChoices.Keys) {
+    $item = $miPause.DropDownItems.Add($label)
+    $item.Tag = $PauseChoices[$label]
+    $item.Add_Click({ param($s, $e) Set-Protection $false ([int]$s.Tag) })
+}
+[void]$menu.Items.Add($miPause)
+$miWifi   = $menu.Items.Add("Wi-Fi login page won't load?")
+[void]$menu.Items.Add("-")
+$miVpn    = $menu.Items.Add("Connect VPN")
+$miScan   = $menu.Items.Add("Quick scan with Defender")
+[void]$menu.Items.Add("-")
+$miPanel  = $menu.Items.Add("Open AdGuard Home panel")
+$miExit   = $menu.Items.Add("Exit")
+$tray.ContextMenuStrip = $menu
+
+# ---------- State ----------
+$script:State = @{ agh = "unknown"; protection = $null; dnsRouted = $true; pausedMs = 0; vpn = "unknown"; lastAgh = $null; lastVpn = $null; settingsAsked = $false }
+
+function Get-VpnState {
+    $svc = Get-Service -Name "WireGuardTunnel`$$($script:Settings.Tunnel)" -ErrorAction SilentlyContinue
+    if (-not $svc) { return "off" }
+    switch ($svc.Status) {
+        "Running"      { return "on" }
+        "StartPending" { return "connecting" }
+        "StopPending"  { return "disconnecting" }
+        default        { return "off" }
+    }
+}
+
+# True when every connected network adapter sends DNS to FierSec. It isn't
+# during a Wi-Fi login pause, or if the watchdog fell back to normal DNS.
+function Test-DnsRouted {
+    try {
+        foreach ($nic in Get-NetAdapter | Where-Object { $_.Status -eq "Up" -and $_.InterfaceDescription -notmatch "WireGuard|Wintun" }) {
+            $servers = @((Get-DnsClientServerAddress -InterfaceIndex $nic.ifIndex).ServerAddresses)
+            if ($servers -notcontains "127.0.0.1") { return $false }
+        }
+    } catch { }
+    return $true
+}
+
+function Format-Count([long]$n) {
+    if ($n -ge 1000000) { return ($n / 1000000.0).ToString("0.#") + "M" }
+    if ($n -ge 10000)   { return ($n / 1000.0).ToString("0.#") + "k" }
+    return $n.ToString("N0")
+}
+
+function Format-Left([long]$ms) {
+    $t = [TimeSpan]::FromMilliseconds($ms)
+    if ($t.TotalHours -ge 1) { return "{0}:{1:00}:{2:00}" -f [int][Math]::Floor($t.TotalHours), $t.Minutes, $t.Seconds }
+    return "{0}:{1:00}" -f [int][Math]::Floor($t.TotalMinutes), $t.Seconds
+}
+
+function Update-Ui {
+    $st = $script:State
+    $toggle = "Turn off"; $toggleOn = $true; $pause = $false
+
+    switch ($st.agh) {
+        "down" {
+            $look = "off"; $title = "Not protected"
+            $detail = "The blocking service stopped. Click Start to run it again."
+            $toggle = "Start"; $tip = "FierSec: blocking NOT running"; $short = "Not protected: service stopped"
+        }
+        "auth" {
+            $look = "unknown"; $title = "Sign in needed"
+            $detail = "Enter the AdGuard Home password in Settings."
+            $toggle = "Settings"; $tip = "FierSec: sign in needed"; $short = "Sign in needed"
+        }
+        "ok" {
+            if ($st.protection -and -not $st.dnsRouted) {
+                $look = "paused"; $title = "Using normal DNS"
+                $detail = "For a Wi-Fi login page, or as a failsafe. FierSec comes back by itself."
+                $pause = $true; $tip = "FierSec: normal DNS for now"; $short = "Using normal DNS for now"
+            } elseif ($st.protection) {
+                $look = "on"; $title = "You're protected"
+                $detail = "Ads, trackers, malware and phishing are blocked."
+                $pause = $true; $tip = "FierSec: protected"; $short = "Protected"
+            } elseif ($st.pausedMs -gt 0) {
+                $look = "paused"; $title = "Paused"
+                $detail = "Blocking comes back on in $(Format-Left $st.pausedMs)."
+                $toggle = "Resume"; $tip = "FierSec: paused"; $short = "Paused, back in $(Format-Left $st.pausedMs)"
+            } else {
+                $look = "off"; $title = "Blocking is off"
+                $detail = "Nothing is being blocked until you turn it back on."
+                $toggle = "Turn on"; $tip = "FierSec: blocking OFF"; $short = "Blocking is off"
+            }
+        }
+        default {
+            $look = "unknown"; $title = "Checking..."; $detail = ""
+            $toggleOn = $false; $tip = $AppName; $short = "Checking..."
+        }
+    }
+
+    $hero.BackColor = $Looks[$look].Color
+    $heroPic.Image = $HeroArt[$look]
+    $lblProt.Text = $title
+    $lblProtDetail.Text = $detail
+    $btnToggle.Text = $toggle
+    $btnToggle.Enabled = $toggleOn
+    # "Turn on", "Resume" and "Start" are what you want next, so make them stand out.
+    Set-ButtonStyle $btnToggle ($toggle -in "Turn on", "Resume", "Start") $Green
+    $btnPause.Enabled = $pause
+
+    $miToggle.Text = switch ($toggle) { "Start" { "Start blocking service" } "Settings" { "Settings..." } "Turn off" { "Turn blocking off" } default { "Turn blocking on" } }
+    $miToggle.Enabled = $toggleOn
+    $miPause.Enabled = $pause
+
+    # VPN
+    switch ($st.vpn) {
+        "on"            { $vText = "VPN connected";     $dot = $Green; $vBtn = "Disconnect" }
+        "connecting"    { $vText = "VPN connecting..."; $dot = $Amber; $vBtn = "Disconnect" }
+        "disconnecting" { $vText = "VPN disconnecting..."; $dot = $Amber; $vBtn = "Connect" }
+        default         { $vText = "VPN off";           $dot = $Grey;  $vBtn = "Connect" }
+    }
+    $lblVpn.Text = $vText
+    $dotVpn.Tag = $dot; $dotVpn.Invalidate()
+    $lblTunnel.Text = "Tunnel: $($script:Settings.Tunnel)"
+    $btnVpn.Text = $vBtn
+    Set-ButtonStyle $btnVpn ($vBtn -eq "Connect") $Blue
+    $miVpn.Text = if ($vBtn -eq "Disconnect") { "Disconnect VPN" } else { "Connect VPN" }
+    if ($st.vpn -eq "on") { $tip += ", VPN on"; $short += "  $([char]0x00B7)  VPN on" } else { $short += "  $([char]0x00B7)  VPN off" }
+
+    $miStatus.Text = $short
+    $form.Icon = $Icons[$look]
+    $tray.Icon = $Icons[$look]
+    $tray.Text = $tip.Substring(0, [Math]::Min(63, $tip.Length))   # tray tooltip limit
+    $lblUpdated.Text = "Updated " + (Get-Date).ToString("t")
+}
+
+function Update-Stats {
+    try {
+        $s = Invoke-Agh GET "stats"
+        $blocked = [long]$s.num_blocked_filtering + [long]$s.num_replaced_safebrowsing + [long]$s.num_replaced_parental
+        $total = [long]$s.num_dns_queries
+        $pct = if ($total -gt 0) { 100.0 * $blocked / $total } else { 0 }
+        $lblPeriod.Text = if ($s.time_units -eq "days") { "STATS PERIOD" } else { "LAST 24 HOURS" }
+        $Tiles.blocked.Text = Format-Count $blocked
+        $Tiles.threats.Text = Format-Count $s.num_replaced_safebrowsing
+        $Tiles.threats.ForeColor = if ([long]$s.num_replaced_safebrowsing -gt 0) { $Red } else { $C.Text }
+        $Tiles.total.Text   = Format-Count $total
+        $frac = [double]$pct / 100.0
+        if ($frac -gt 1) { $frac = 1.0 }
+        $barTrack.Tag = $frac; $barTrack.Invalidate()
+        $lblPct.Text = "{0:0.#}% of lookups were blocked" -f $pct
+
+        $top = @()
+        foreach ($entry in @($s.top_blocked_domains)) {
+            foreach ($p in $entry.PSObject.Properties) { $top += ,@($p.Name, [long]$p.Value) }
+        }
+        for ($r = 0; $r -lt $TopRows.Count; $r++) {
+            if ($r -lt $top.Count) {
+                $TopRows[$r][0].Text = $top[$r][0]
+                $TopRows[$r][1].Text = Format-Count $top[$r][1]
+            } else {
+                $TopRows[$r][0].Text = if ($r -eq 0) { "Nothing blocked yet." } else { "" }
+                $TopRows[$r][1].Text = ""
+            }
+        }
+    } catch {
+        foreach ($t in $Tiles.Values) { $t.Text = "-" }
+        $barTrack.Tag = 0.0; $barTrack.Invalidate()
+        $lblPct.Text = "Stats aren't available right now."
+        foreach ($row in $TopRows) { $row[0].Text = ""; $row[1].Text = "" }
+    }
+}
+
+function Notify([string]$text, [System.Windows.Forms.ToolTipIcon]$kind = "Warning") {
+    $tray.ShowBalloonTip(5000, $AppName, $text, $kind)
+}
+
+function Refresh-All([switch]$WithStats) {
+    $st = $script:State
+    try {
+        $status = Invoke-Agh GET "status"
+        $st.agh = "ok"
+        $st.protection = [bool]$status.protection_enabled
+        $st.pausedMs = [long]$status.protection_disabled_duration
+    } catch {
+        $st.agh = Get-AghError $_
+    }
+    $st.vpn = Get-VpnState
+    $st.dnsRouted = Test-DnsRouted
+
+    # Warn once when protection drops without the user asking for it.
+    $now = if ($st.agh -eq "ok") { if ($st.protection) { "on" } else { "off" } } else { $st.agh }
+    if ($st.lastAgh -eq "on" -and $now -eq "down") { Notify "Blocking stopped running. Your PC isn't protected. Open FierSec to start it again." }
+    $userActedRecently = ((Get-Date) - $script:VpnActionAt).TotalSeconds -lt 20
+    if ($st.lastVpn -eq "on" -and $st.vpn -eq "off" -and -not $userActedRecently) { Notify "The VPN disconnected." }
+    $st.lastAgh = $now; $st.lastVpn = $st.vpn
+
+    if ($st.agh -eq "auth" -and -not $st.settingsAsked) {
+        $st.settingsAsked = $true
+        Show-Settings
+        return
+    }
+    if ($WithStats -and $st.agh -eq "ok") { Update-Stats }
+    if ($WithStats -or $script:ScanProc -or ($script:Tick % 10 -eq 0)) { Update-Defender }
+    Update-Ui
+}
+
+# ---------- Updates (GitHub Releases, installer checked against its SHA-256) ----------
+$script:Update = $null          # newer release found, if any
+$script:UpdateNotified = ""
+
+function Get-InstalledVersion {
+    try { return [version](Get-ItemPropertyValue $UninstallKey "DisplayVersion" -ErrorAction Stop) } catch { return $null }
+}
+
+function Invoke-GitHub([string]$url) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $req = [Net.HttpWebRequest]::Create($url)
+    $req.UserAgent = "FierSec-Genesis-Updater"
+    $req.Accept = "application/vnd.github+json"
+    $req.Timeout = 15000
+    $resp = $req.GetResponse()
+    try { return (New-Object IO.StreamReader($resp.GetResponseStream())).ReadToEnd() } finally { $resp.Close() }
+}
+
+function Get-LatestRelease {
+    $r = Invoke-GitHub "https://api.github.com/repos/$UpdateRepo/releases/latest" | ConvertFrom-Json
+    $exe = $r.assets | Where-Object { $_.name -eq "FierSecGenesis-Setup.exe" } | Select-Object -First 1
+    $sha = $r.assets | Where-Object { $_.name -eq "FierSecGenesis-Setup.exe.sha256" } | Select-Object -First 1
+    if (-not $exe -or -not $sha) { return $null }
+    return [pscustomobject]@{
+        Version = [version]($r.tag_name.TrimStart("v"))
+        ExeUrl  = $exe.browser_download_url
+        ShaUrl  = $sha.browser_download_url
+    }
+}
+
+function Set-UpdateLink {
+    if ($script:Update) {
+        $lnkUpdate.Text = "Update to $($script:Update.Version)"
+        $lnkUpdate.LinkColor = $Green; $lnkUpdate.ActiveLinkColor = $Green
+    } else {
+        $lnkUpdate.Text = "Check for updates"
+        $lnkUpdate.LinkColor = $lnkSettings.LinkColor; $lnkUpdate.ActiveLinkColor = $lnkSettings.LinkColor
+    }
+}
+
+function Check-Updates([switch]$Manual) {
+    $installed = Get-InstalledVersion
+    if (-not $installed) {
+        if ($Manual) { [void][System.Windows.Forms.MessageBox]::Show("Updates work when FierSec is installed with FierSecGenesis-Setup.exe.", $AppName, "OK", "Information") }
+        return
+    }
+    if ($Manual) { $lnkUpdate.Text = "Checking..."; [System.Windows.Forms.Application]::DoEvents() }
+    try {
+        $latest = Get-LatestRelease
+        if ($latest -and $latest.Version -gt $installed) { $script:Update = $latest } else { $script:Update = $null }
+    } catch {
+        Set-UpdateLink
+        if ($Manual) { [void][System.Windows.Forms.MessageBox]::Show("Couldn't check for updates: $($_.Exception.Message)", $AppName, "OK", "Warning") }
+        return
+    }
+    Set-UpdateLink
+    if ($script:Update -and $script:UpdateNotified -ne "$($script:Update.Version)") {
+        $script:UpdateNotified = "$($script:Update.Version)"
+        Notify "FierSec $($script:Update.Version) is available. Open FierSec and click Update." "Info"
+    }
+    if ($Manual -and -not $script:Update) {
+        [void][System.Windows.Forms.MessageBox]::Show("You have the latest version ($installed).", $AppName, "OK", "Information")
+    }
+}
+
+function Install-Update {
+    $u = $script:Update
+    $r = [System.Windows.Forms.MessageBox]::Show(
+        "Update FierSec to $($u.Version)?`n`nYour settings are kept and blocking stays on. Windows will ask for permission, then FierSec reopens by itself.",
+        $AppName, "YesNo", "Question")
+    if ($r -ne "Yes") { return }
+    $lnkUpdate.Text = "Downloading..."; $lnkUpdate.Enabled = $false
+    [System.Windows.Forms.Application]::DoEvents()
+    try {
+        $dir = Join-Path $env:TEMP "FierSecUpdate"
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        $exe = Join-Path $dir "FierSecGenesis-Setup-$($u.Version).exe"
+        $wc = New-Object Net.WebClient
+        $wc.Headers["User-Agent"] = "FierSec-Genesis-Updater"
+        $wc.DownloadFile($u.ExeUrl, $exe)
+        $expected = (($wc.DownloadString($u.ShaUrl)).Trim() -split "\s+")[0].ToLower()
+        $actual = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
+        if ($expected -ne $actual) {
+            Remove-Item $exe -Force -ErrorAction SilentlyContinue
+            throw "The download didn't match its published checksum, so it wasn't installed."
+        }
+        # /S = quiet update. The installer closes this app and starts the new one.
+        Start-Process -FilePath $exe -ArgumentList "/S" -Verb RunAs
+        $lnkUpdate.Text = "Installing..."
+    } catch {
+        Set-UpdateLink
+        if ($_.Exception.Message -match "cancel") { return }   # said no to the Windows prompt
+        [void][System.Windows.Forms.MessageBox]::Show("Couldn't update: $($_.Exception.Message)", $AppName, "OK", "Error")
+    } finally {
+        $lnkUpdate.Enabled = $true
+    }
+}
+
+# ---------- Microsoft Defender ----------
+$MpCmd = Join-Path $env:ProgramFiles "Windows Defender\MpCmdRun.exe"
+$script:ScanProc = $null; $script:ScanKind = ""; $script:LastRtp = $null; $script:ThreatsBefore = 0; $script:Tick = 0
+
+function Format-Ago($when) {
+    if (-not $when -or ([datetime]$when).Year -lt 2000) { return "never" }
+    $d = (Get-Date) - [datetime]$when
+    if ($d.TotalMinutes -lt 2) { return "just now" }
+    if ($d.TotalHours -lt 1) { return "$([int]$d.TotalMinutes) min ago" }
+    if ($d.TotalDays -lt 1) { return "$([int][Math]::Floor($d.TotalHours)) h ago" }
+    if ($d.TotalDays -lt 2) { return "yesterday" }
+    return "$([int][Math]::Floor($d.TotalDays)) days ago"
+}
+
+function Get-ThreatCount {
+    try { return @(Get-MpThreatDetection -ErrorAction Stop).Count } catch { return 0 }
+}
+
+function Update-Defender {
+    $scanning = $false
+    if ($script:ScanProc) {
+        if ($script:ScanProc.HasExited) {
+            $code = $script:ScanProc.ExitCode
+            $kind = $script:ScanKind
+            $script:ScanProc = $null
+            if ($kind -eq "update") {
+                if ($code -eq 0) { Notify "Defender's virus definitions are up to date." "Info" }
+                else { Notify "Defender couldn't update its definitions. Check the internet connection." }
+            } else {
+                $after = Get-ThreatCount
+                if ($after -gt $script:ThreatsBefore) {
+                    Notify "Defender $kind scan found $($after - $script:ThreatsBefore) threat(s) and dealt with them. See More > Show threat history."
+                } elseif ($code -eq 0) {
+                    Notify "Defender $kind scan finished. No threats found." "Info"
+                } else {
+                    Notify "Defender's $kind scan didn't finish (code $code). Try it from Windows Security."
+                }
+            }
+        } else { $scanning = $true }
+    }
+    try {
+        $mp = Get-MpComputerStatus -ErrorAction Stop
+    } catch {
+        $lblDef.Text = "Defender status unavailable"; $dotDef.Tag = $Grey; $dotDef.Invalidate()
+        $lblDefInfo.Text = "Windows didn't report Defender's status."
+        $lblDefThreats.Text = ""
+        foreach ($b in $btnQuick, $btnFull) { $b.Enabled = $false }
+        return
+    }
+    $active = $mp.AMServiceEnabled -and $mp.AntivirusEnabled
+    $rtp = [bool]$mp.RealTimeProtectionEnabled
+    if (-not $active) {
+        $lblDef.Text = "Defender isn't active"; $dot = $Grey
+        $lblDefInfo.Text = "Another antivirus may be in charge."
+    } elseif (-not $rtp) {
+        $lblDef.Text = "Defender real-time protection is OFF"; $dot = $Red
+        $lblDefInfo.Text = "Turn it back on in Windows Security."
+    } else {
+        $lblDef.Text = "Defender is on"; $dot = $Green
+        $sigAge = (Get-Date) - [datetime]$mp.AntivirusSignatureLastUpdated
+        if ($sigAge.TotalDays -gt 3) { $dot = $Amber }
+        $lastScan = @($mp.QuickScanEndTime, $mp.FullScanEndTime) | Where-Object { $_ } | Sort-Object -Descending | Select-Object -First 1
+        $lblDefInfo.Text = "Definitions updated $(Format-Ago $mp.AntivirusSignatureLastUpdated)  $([char]0x00B7)  last scan $(Format-Ago $lastScan)"
+    }
+    if ($scanning) {
+        $lblDefInfo.Text = if ($script:ScanKind -eq "update") { "Updating virus definitions..." } else { "$((Get-Culture).TextInfo.ToTitleCase($script:ScanKind)) scan running. You can keep using your PC." }
+        $dot = $Blue
+    }
+    $dotDef.Tag = $dot; $dotDef.Invalidate()
+    if ($script:LastRtp -eq $true -and -not $rtp) { Notify "Defender real-time protection was turned off." }
+    $script:LastRtp = $rtp
+
+    try {
+        $since = (Get-Date).AddDays(-30)
+        $recent = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { $_.InitialDetectionTime -gt $since })
+        if ($recent.Count -eq 0) { $lblDefThreats.Text = "No threats found in the last 30 days."; $lblDefThreats.ForeColor = $C.Muted }
+        else { $lblDefThreats.Text = "$($recent.Count) threat(s) found in the last 30 days. See More > Show threat history."; $lblDefThreats.ForeColor = $Red }
+    } catch { $lblDefThreats.Text = "" }
+
+    foreach ($b in $btnQuick, $btnFull) { $b.Enabled = $active -and -not $scanning }
+    $miScan.Enabled = $active -and -not $scanning
+    $miDefUpdate.Enabled = $active -and -not $scanning
+
+    try {
+        $pref = Get-MpPreference -ErrorAction Stop
+        $DefItems.cfa.Checked     = $pref.EnableControlledFolderAccess -eq 1
+        $DefItems.pua.Checked     = $pref.PUAProtection -eq 1
+        $DefItems.network.Checked = $pref.EnableNetworkProtection -eq 1
+        foreach ($i in $DefItems.Values) { $i.Enabled = $active }
+    } catch {
+        foreach ($i in $DefItems.Values) { $i.Enabled = $false }
+    }
+}
+
+# Scans and updates run as your normal user through Defender's own tool,
+# in the background, so no Windows prompt is needed.
+function Start-DefenderJob([string]$kind) {
+    if ($script:ScanProc -and -not $script:ScanProc.HasExited) { return }
+    if (-not (Test-Path $MpCmd)) {
+        [void][System.Windows.Forms.MessageBox]::Show("Couldn't find Defender's scanner on this PC.", $AppName, "OK", "Error"); return
+    }
+    $args2 = switch ($kind) {
+        "quick"  { @("-Scan", "-ScanType", "1") }
+        "full"   { @("-Scan", "-ScanType", "2") }
+        "update" { @("-SignatureUpdate") }
+    }
+    if ($kind -eq "full") {
+        $r = [System.Windows.Forms.MessageBox]::Show("A full scan checks every file and can take an hour or more. Your PC stays usable meanwhile. Start it?", $AppName, "YesNo", "Question")
+        if ($r -ne "Yes") { return }
+    }
+    $script:ScanKind = $kind
+    $script:ThreatsBefore = Get-ThreatCount
+    $script:ScanProc = Start-Process -FilePath $MpCmd -ArgumentList $args2 -WindowStyle Hidden -PassThru
+    if ($kind -ne "update") { Notify "Defender $kind scan started. FierSec will tell you when it's done." "Info" }
+    Update-Defender
+}
+
+function Set-DefenderSwitch([string]$name, [bool]$on) {
+    if ($on -and $name -eq "cfa") {
+        $r = [System.Windows.Forms.MessageBox]::Show(
+            "Turn on ransomware protection?`n`nApps Windows doesn't know can't change files in Documents, Pictures, Videos, Music and Desktop. If one of your apps gets blocked, Windows tells you, and you can allow it in Windows Security > Ransomware protection.",
+            $AppName, "YesNo", "Question")
+        if ($r -ne "Yes") { return }
+    }
+    $code = Invoke-Admin "defender-set" "" @("-Setting", $name, "-Value", $(if ($on) { "on" } else { "off" }))
+    if ($code -ne 0 -and $code -ne -1) {
+        [void][System.Windows.Forms.MessageBox]::Show("Windows didn't accept the change. If Tamper Protection or a work policy manages Defender, change it in Windows Security instead.", $AppName, "OK", "Warning")
+    }
+    Update-Defender
+}
+
+# ---------- Actions ----------
+function Set-Protection([bool]$enabled, [int]$minutes = 0) {
+    try {
+        $body = @{ enabled = $enabled }
+        if (-not $enabled -and $minutes -gt 0) { $body.duration = $minutes * 60 * 1000 }
+        Invoke-Agh POST "protection" $body | Out-Null
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show("Couldn't change blocking: $($_.Exception.Message)", $AppName, "OK", "Error") | Out-Null
+    }
+    Refresh-All
+}
+
+function Confirm-Off {
+    $r = [System.Windows.Forms.MessageBox]::Show(
+        "Turn off ad and malware blocking until you turn it back on?`n`nTip: Pause turns it back on by itself.",
+        $AppName, "YesNo", "Warning")
+    return $r -eq "Yes"
+}
+
+function Do-Toggle {
+    switch ($script:State.agh) {
+        "down" {
+            $code = Invoke-Admin "start-adguard"
+            if ($code -ne 0 -and $code -ne -1) {
+                [System.Windows.Forms.MessageBox]::Show("Couldn't start the blocking service. Try running install.ps1 again.", $AppName, "OK", "Error") | Out-Null
+            }
+            Refresh-All -WithStats
+        }
+        "auth" { Show-Settings }
+        "ok" {
+            if ($script:State.protection) { if (Confirm-Off) { Set-Protection $false } }
+            else { Set-Protection $true }
+        }
+    }
+}
+
+function Do-Vpn {
+    $tunnel = $script:Settings.Tunnel
+    $up = $script:State.vpn -notin "on", "connecting"
+    if (-not $up) {
+        $r = [System.Windows.Forms.MessageBox]::Show(
+            "Disconnect the VPN?`n`nOn public Wi-Fi, others on that network can then see which sites you visit. If auto-connect is set up, it stays off until you join a different network.",
+            $AppName, "YesNo", "Question")
+        if ($r -ne "Yes") { return }
+    }
+    $script:VpnActionAt = Get-Date
+    $code = Invoke-Admin $(if ($up) { "vpn-up" } else { "vpn-down" }) $tunnel
+    $msg = switch ($code) {
+        0  { $null }
+        -1 { $null }   # user said no to the UAC prompt
+        2  { "WireGuard isn't installed. Get it from wireguard.com/install, then import your tunnel." }
+        3  { "There's no tunnel called '$tunnel' in the WireGuard app. Import your .conf file there first, or change the tunnel name in Settings." }
+        4  { "'$tunnel' isn't a valid tunnel name. Change it in Settings." }
+        default { "Couldn't change the VPN. Open the WireGuard app to see its log." }
+    }
+    if ($msg) { [System.Windows.Forms.MessageBox]::Show($msg, $AppName, "OK", "Error") | Out-Null }
+    $script:VpnActionAt = Get-Date
+    Refresh-All
+}
+
+function Do-WifiPause {
+    $code = Invoke-Admin "pause-dns"
+    if ($code -eq 0) {
+        Notify "Normal DNS for $PauseMinutes minutes, so the Wi-Fi login page can load. Blocking comes back by itself." "Info"
+    } elseif ($code -ne -1) {
+        [System.Windows.Forms.MessageBox]::Show("Couldn't pause. This needs the FierSec watchdog from install.ps1.", $AppName, "OK", "Error") | Out-Null
+    }
+    Refresh-All
+}
+
+function Open-Panel { Start-Process $script:Settings.Panel }
+
+# Open just above the system tray, like other tray apps.
+function Show-Main {
+    $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    # On short screens, fit the window and let it scroll.
+    if ($form.Height -gt $area.Height - 24 -and -not $form.AutoScroll) {
+        $form.AutoScroll = $true
+        $form.Width += [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth
+        $form.Height = $area.Height - 24
+    }
+    $form.Location = New-Object System.Drawing.Point ($area.Right - $form.Width - 12), ($area.Bottom - $form.Height - 12)
+    $form.Show()
+    $form.WindowState = "Normal"
+    $form.Activate()
+    Refresh-All -WithStats
+}
+
+
+function Show-Settings {
+    if ($script:InDialog) { return }
+    $script:InDialog = $true
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.AutoScaleDimensions = New-Object System.Drawing.SizeF 96, 96
+    $dlg.AutoScaleMode = "Dpi"
+    $dlg.Text = "$AppName settings"
+    $dlg.Icon = $Icons.unknown
+    $dlg.Font = $font
+    $dlg.BackColor = $C.Bg
+    $dlg.ForeColor = $C.Text
+    $dlg.FormBorderStyle = "FixedDialog"
+    $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false
+    $dlg.StartPosition = "CenterScreen"
+    $dlg.ShowInTaskbar = $true
+    $dlg.TopMost = $true
+    Set-DarkTitleBar $dlg
+
+    $dw = 380
+    $card = Add-Card $dlg 16 16 ($dw - 32) 262
+    $y = 14
+    $fields = @{}
+    foreach ($f in @(
+        @{ k = "User";     l = "AdGuard Home user" },
+        @{ k = "Password"; l = "AdGuard Home password" },
+        @{ k = "Panel";    l = "Panel address" },
+        @{ k = "Tunnel";   l = "WireGuard tunnel name" })) {
+        [void](Add-Label $card 16 $y 300 18 $f.l $fontSmall $C.Muted)
+        $tb = Add-Control $card "TextBox" 16 ($y + 19) ($dw - 64) 24
+        $tb.BorderStyle = "FixedSingle"
+        $tb.BackColor = $C.Card; $tb.ForeColor = $C.Text
+        $tb.Text = $script:Settings.($f.k)
+        if ($f.k -eq "Password") { $tb.UseSystemPasswordChar = $true }
+        $fields[$f.k] = $tb
+        $y += 54
+    }
+    [void](Add-Label $card 16 $y ($dw - 64) 30 "Stored encrypted, readable only by your Windows account, and only sent to this PC." $fontSmall $C.Muted)
+
+    $ok = Add-Button $dlg ($dw - 16 - 196) 290 94 32 "Save" $true
+    $cancel = Add-Button $dlg ($dw - 16 - 94) 290 94 32 "Cancel"
+    $dlg.ClientSize = New-Object System.Drawing.Size $dw, 338
+    $dlg.AcceptButton = $ok; $dlg.CancelButton = $cancel
+    $ok.DialogResult = "OK"; $cancel.DialogResult = "Cancel"
+    if (-not $script:Settings.Password) { $dlg.Add_Shown({ $fields.Password.Focus() }) }
+
+    if ($dlg.ShowDialog() -eq "OK") {
+        $panel = $fields.Panel.Text.Trim().TrimEnd("/")
+        # Only allow this PC, so the password never leaves it.
+        if ($panel -notmatch '^http://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$') {
+            [System.Windows.Forms.MessageBox]::Show("The panel address must be on this PC, like http://127.0.0.1:3080.", $AppName, "OK", "Error") | Out-Null
+        } elseif ($fields.Tunnel.Text.Trim() -notmatch '^[A-Za-z0-9_=+.-]{1,32}$') {
+            [System.Windows.Forms.MessageBox]::Show("Tunnel names use letters, numbers and _ = + . - only.", $AppName, "OK", "Error") | Out-Null
+        } else {
+            $script:Settings.User = $fields.User.Text.Trim()
+            $script:Settings.Password = $fields.Password.Text
+            $script:Settings.Panel = $panel
+            $script:Settings.Tunnel = $fields.Tunnel.Text.Trim()
+            Save-Settings $script:Settings
+            $script:State.settingsAsked = $false
+        }
+    }
+    $dlg.Dispose()
+    $script:InDialog = $false
+    Refresh-All -WithStats
+}
+
+# ---------- Wire up events ----------
+$btnToggle.Add_Click({ Do-Toggle })
+$btnPause.Add_Click({ $pauseMenu.Show($btnPause, (New-Object System.Drawing.Point 0, $btnPause.Height)) })
+$btnPanel.Add_Click({ Open-Panel })
+$btnVpn.Add_Click({ Do-Vpn })
+$lnkSettings.Add_LinkClicked({ Show-Settings })
+$btnQuick.Add_Click({ Start-DefenderJob "quick" })
+$btnFull.Add_Click({ Start-DefenderJob "full" })
+$btnDefMore.Add_Click({ $defMenu.Show($btnDefMore, (New-Object System.Drawing.Point 0, $btnDefMore.Height)) })
+$miDefUpdate.Add_Click({ Start-DefenderJob "update" })
+$miDefHistory.Add_Click({ Start-Process "windowsdefender://threathistory/" })
+$miDefOpen.Add_Click({ Start-Process "windowsdefender:" })
+$miScan.Add_Click({ Start-DefenderJob "quick" })
+$lnkUpdate.Add_LinkClicked({ if ($script:Update) { Install-Update } else { Check-Updates -Manual } })
+$lnkWifi.Add_LinkClicked({ Do-WifiPause })
+$miWifi.Add_Click({ Do-WifiPause })
+
+$miOpen.Add_Click({ Show-Main })
+$miToggle.Add_Click({ Do-Toggle })
+$miVpn.Add_Click({ Do-Vpn })
+$miPanel.Add_Click({ Open-Panel })
+$miExit.Add_Click({
+    $script:Exiting = $true
+    $tray.Visible = $false
+    $form.Close()
+    [System.Windows.Forms.Application]::Exit()
+})
+# One click on the shield opens or hides the window; right-click shows the menu.
+$tray.Add_MouseClick({
+    param($s, $e)
+    if ($e.Button -ne "Left") { return }
+    if ($form.Visible -and $form.WindowState -ne "Minimized") { $form.Hide() } else { Show-Main }
+})
+
+# Closing the window hides it to the tray; Exit in the tray menu quits.
+$form.Add_FormClosing({
+    param($sender, $e)
+    if (-not $script:Exiting -and $e.CloseReason -eq "UserClosing") { $e.Cancel = $true; $form.Hide() }
+})
+$form.Add_KeyDown({ param($s, $e) if ($e.KeyCode -eq "Escape") { $form.Hide() } })
+$form.KeyPreview = $true
+
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = $PollSeconds * 1000
+$script:Tick = 0
+$timer.Add_Tick({
+    if ($script:InDialog) { return }
+    $script:Tick++
+    # Status every few seconds; stats every 30 seconds, and only while the window is open.
+    $withStats = $form.Visible -and ($script:Tick % 10 -eq 0)
+    Refresh-All -WithStats:$withStats
+    # Look for a new version shortly after start, then every 12 hours.
+    if ($script:Tick % 14400 -eq 5) { Check-Updates }
+})
+
+# ---------- Start ----------
+$script:VpnActionAt = [datetime]::MinValue
+$script:InDialog = $false
+$script:Exiting = $false
+# Opens the window when the app is started again (see "One copy only").
+$showTimer = New-Object System.Windows.Forms.Timer
+$showTimer.Interval = 300
+$showTimer.Add_Tick({ if (-not $script:InDialog -and $script:ShowSignal.WaitOne(0)) { Show-Main } })
+
+if (-not $script:Settings.Password) { Show-Settings }
+if ($Background) { Refresh-All -WithStats } else { Show-Main }
+$timer.Start()
+$showTimer.Start()
+$ctx = New-Object System.Windows.Forms.ApplicationContext
+[System.Windows.Forms.Application]::Run($ctx)
+$timer.Stop()
+$tray.Dispose()
+$script:Mutex.ReleaseMutex()

@@ -1,0 +1,56 @@
+name: Windows installer
+
+# Pull requests: check the scripts and build the installer.
+# Main: also publish a GitHub Release when windows/VERSION is new. The
+# FierSec app checks these releases for updates.
+
+on:
+  pull_request:
+    paths: ["windows/**", ".github/workflows/installer.yml"]
+  push:
+    branches: [main]
+    paths: ["windows/**", ".github/workflows/installer.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install NSIS
+        run: sudo apt-get update -q && sudo apt-get install -y -q nsis
+      - name: Check PowerShell scripts parse
+        shell: pwsh
+        run: |
+          $bad = 0
+          foreach ($f in Get-ChildItem windows -Recurse -Filter *.ps1) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors)
+            foreach ($e in $errors) { Write-Host "$($f.Name): $e"; $bad++ }
+          }
+          if ($bad) { exit 1 }
+      - name: Build installer
+        run: |
+          echo "VERSION=$(cat windows/VERSION)" >> "$GITHUB_ENV"
+          windows/installer/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FierSecGenesis-Setup
+          path: windows/installer/dist/
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "v$VERSION is already released. Bump windows/VERSION to publish an update."
+            exit 0
+          fi
+          gh release create "v$VERSION" \
+            windows/installer/dist/FierSecGenesis-Setup.exe \
+            windows/installer/dist/FierSecGenesis-Setup.exe.sha256 \
+            --target "$GITHUB_SHA" --title "FierSec Genesis $VERSION" \
+            --notes "Install or update: run FierSecGenesis-Setup.exe. The FierSec app also offers this update by itself."

@@ -18,6 +18,14 @@ $Policies  = Join-Path $FierSecDir "policy-backup.json"
 Get-ScheduledTask -TaskPath "\FierSec\" -ErrorAction SilentlyContinue |
     Unregister-ScheduledTask -Confirm:$false
 
+# Tray app
+Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
+    Where-Object { $_.CommandLine -like "*FierSec\Gui\FierSec.ps1*" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+foreach ($folder in "Programs", "Programs\StartUp") {
+    Remove-Item (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\$folder\FierSec Genesis.lnk") -ErrorAction SilentlyContinue
+}
+
 # VPN
 $WgExe = Join-Path $env:ProgramFiles "WireGuard\wireguard.exe"
 if ((Get-Service "WireGuardTunnel`$FierSec" -ErrorAction SilentlyContinue) -and (Test-Path $WgExe)) {

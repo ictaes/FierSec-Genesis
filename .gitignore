@@ -1,3 +1,5 @@
 # Keys, client configs and AdGuard Home settings live here. Never commit them.
 data/
 .env
+windows/installer/dist/
+windows/installer/stage/

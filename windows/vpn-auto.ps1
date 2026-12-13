@@ -35,6 +35,20 @@ foreach ($p in Get-NetConnectionProfile -ErrorAction SilentlyContinue) {
 }
 if (-not $online) { return }   # no network: leave things as they are
 
+# The FierSec tray app can turn the VPN on or off by hand. That choice
+# holds until this PC joins a different network.
+$Manual = Join-Path $Dir "manual.json"
+if (Test-Path $Manual) {
+    $names = foreach ($p in Get-NetConnectionProfile -ErrorAction SilentlyContinue) {
+        if ($p.InterfaceAlias -ne $Tunnel) { $p.Name }
+    }
+    $key = (@($names) | Sort-Object) -join "|"
+    $m = Get-Content $Manual -Raw | ConvertFrom-Json
+    if ($m.Network -eq $key) { return }
+    Remove-Item $Manual -Force
+    Log "Network changed, VPN back to automatic (was turned $($m.Mode) by hand)"
+}
+
 $running = Get-Service "WireGuardTunnel`$$Tunnel" -ErrorAction SilentlyContinue
 if ($needVpn -and -not $running) {
     Log "Untrusted network, turning VPN on"
