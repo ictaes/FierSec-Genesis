@@ -29,12 +29,16 @@
   or FierSec needs it).
 #>
 
-function Write-AttackLog([string]$text) {
+function Write-AttackLog([string]$text, [string]$cat = "mode", $data = $null) {
     try {
         New-Item -ItemType Directory -Path $AttackDir -Force | Out-Null
         if ((Test-Path $AttackAdminLog) -and (Get-Item $AttackAdminLog).Length -gt 1MB) { Move-Item $AttackAdminLog "$AttackAdminLog.old" -Force }
         Add-Content -Path $AttackAdminLog -Value "$(Get-Date -Format s) $text"
     } catch { }
+    # The timeline: in this admins-only folder, each event chained to the
+    # one before by its hash, so a change or a deleted line shows up.
+    if (-not $script:AttackSession) { $st = Read-AttackJson $AttackState; if ($st) { $script:AttackSession = [string]$st.Since } }
+    Add-AttackEvent $AttackEventsAdmin "admin" $cat $text $data ([string]$script:AttackSession)
 }
 
 # Admins change this folder; your account may read it, so the app can show
@@ -146,22 +150,22 @@ function Restore-AttackFirewall($state, [string[]]$keepOff = @()) {
         $want = New-Object 'System.Collections.Generic.HashSet[string]'
         foreach ($n in @($state.Rules)) { if ($n) { [void]$want.Add([string]$n) } }
         # Rules you chose to keep off (the app flagged them as suspicious).
-        foreach ($n in @($keepOff)) { if ($n -and $want.Remove([string]$n)) { Write-AttackLog "Leaving firewall rule off, as asked: $n" } }
+        foreach ($n in @($keepOff)) { if ($n -and $want.Remove([string]$n)) { Write-AttackLog "Left firewall rule off, as asked: $n" "restore" @{ rule = $n } } }
         $back = @(Get-NetFirewallRule -PolicyStore PersistentStore -Direction Outbound -Action Allow -Enabled False -ErrorAction Stop |
             Where-Object { $want.Contains($_.Name) })
         if ($back.Count) { $back | Enable-NetFirewallRule -ErrorAction Stop }
-    } catch { $failed = $true; Write-AttackLog "Couldn't turn firewall rules back on: $($_.Exception.Message)" }
+    } catch { $failed = $true; Write-AttackLog "Couldn't turn firewall rules back on: $($_.Exception.Message)" "restore" }
     try { Remove-NetFirewallRule -Group $AttackGroup -ErrorAction SilentlyContinue } catch { }
     foreach ($prop in @($state.Profiles.PSObject.Properties)) {
         $s = $prop.Value
         # The saved settings may already be the malware's, so the firewall
         # always ends up on, and blocking incoming connections by default.
         $inbound = if ($s.In -eq "Allow") { "Block" } else { $s.In }
-        if ($s.Enabled -ne "True" -or $s.In -eq "Allow") { Write-AttackLog "The $($prop.Name) firewall profile was off or open before Attack Mode; turning it on instead of putting that back" }
+        if ($s.Enabled -ne "True" -or $s.In -eq "Allow") { Write-AttackLog "The $($prop.Name) firewall profile was off or open before Attack Mode; turned it on instead of putting that back" "restore" @{ profile = $prop.Name; enabledBefore = $s.Enabled; inboundBefore = $s.In } }
         try {
             Set-NetFirewallProfile -PolicyStore PersistentStore -Profile $prop.Name -Enabled True `
                 -DefaultInboundAction $inbound -DefaultOutboundAction $s.Out -AllowInboundRules $s.AllowIn -ErrorAction Stop
-        } catch { $failed = $true; Write-AttackLog "Couldn't restore the $($prop.Name) firewall profile: $($_.Exception.Message)" }
+        } catch { $failed = $true; Write-AttackLog "Couldn't restore the $($prop.Name) firewall profile: $($_.Exception.Message)" "restore" }
     }
     if ($failed) {
         # Last resort: the whole policy as it was before Attack Mode.
@@ -169,7 +173,7 @@ function Restore-AttackFirewall($state, [string[]]$keepOff = @()) {
         if (Test-Path -LiteralPath $wfw) {
             & netsh.exe advfirewall import "$wfw" | Out-Null
             if ($LASTEXITCODE -eq 0) {
-                Write-AttackLog "Restored the firewall from the backup taken when Attack Mode started"
+                Write-AttackLog "Restored the firewall from the backup taken when Attack Mode started" "restore"
                 # The backup is the old settings as they were, so make the same corrections.
                 try { Set-NetFirewallProfile -PolicyStore PersistentStore -Profile Domain, Private, Public -Enabled True -ErrorAction Stop } catch { }
                 foreach ($n in @($keepOff)) {
@@ -178,11 +182,27 @@ function Restore-AttackFirewall($state, [string[]]$keepOff = @()) {
                 }
                 return $true
             }
-            Write-AttackLog "Importing the firewall backup failed too (netsh exit $LASTEXITCODE)"
+            Write-AttackLog "Importing the firewall backup failed too (netsh exit $LASTEXITCODE)" "restore"
         }
         return $false
     }
     return $true
+}
+
+# Sets NoDriveTypeAutoRun ($null removes it, back to Windows' default) and
+# returns what it was before ($null if it wasn't set).
+function Set-AttackAutoRun($value) {
+    $key = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer"
+    $before = $null
+    try { $before = (Get-ItemProperty -LiteralPath $key -Name NoDriveTypeAutoRun -ErrorAction Stop).NoDriveTypeAutoRun } catch { }
+    try {
+        if ($null -eq $value) { Remove-ItemProperty -LiteralPath $key -Name NoDriveTypeAutoRun -ErrorAction SilentlyContinue }
+        else {
+            New-Item -Path $key -Force -ErrorAction SilentlyContinue | Out-Null
+            New-ItemProperty -LiteralPath $key -Name NoDriveTypeAutoRun -Value ([int]$value) -PropertyType DWord -Force | Out-Null
+        }
+    } catch { }
+    return $before
 }
 
 function Get-AttackCfa {
@@ -220,7 +240,7 @@ function Start-AttackMode([string]$tunnel) {
     if ($existing) {
         # A start that never finished (power cut, crash): undo it first, so
         # the half-isolated firewall isn't saved as "how it was before".
-        Write-AttackLog "Undoing an Attack Mode start that didn't finish"
+        Write-AttackLog "Undoing an Attack Mode start that didn't finish" "restore"
         [void](Restore-AttackFirewall $existing)
         Remove-Item -LiteralPath $AttackState -Force
     }
@@ -237,26 +257,27 @@ function Start-AttackMode([string]$tunnel) {
     }
     $state = [ordered]@{
         Phase = "starting"; Since = (Get-Date).ToString("o"); Tunnel = $tunnel; VpnWasOn = $vpnOn
-        CfaBefore = (Get-AttackCfa); CfaOn = $false; Verified = $false; Leak = ""
+        CfaBefore = (Get-AttackCfa); CfaOn = $false; AutoRunBefore = $null; Verified = $false; Leak = ""
         Profiles = $profiles; Rules = @((Get-AttackOpenRules) | ForEach-Object { $_.Name }); Disabled = @()
     }
     Save-AttackJson $AttackState $state
     $wfw = Join-Path $AttackDir "firewall-before.wfw"
     Remove-Item -LiteralPath $wfw -ErrorAction SilentlyContinue
     & netsh.exe advfirewall export "$wfw" | Out-Null
-    Write-AttackLog "Starting Attack Mode. $($state.Rules.Count) outgoing allow rules will be turned off. VPN was $(if ($vpnOn) { 'on' } else { 'off' })."
+    $script:AttackSession = $state.Since
+    Write-AttackLog "Starting Attack Mode. $($state.Rules.Count) outgoing allow rules will be turned off. VPN was $(if ($vpnOn) { 'on' } else { 'off' })." "mode" @{ rulesTurnedOff = @($state.Rules); profiles = $profiles; vpnWasOn = $vpnOn; cfaBefore = $state.CfaBefore }
 
     # 2. VPN off, so nothing goes around the firewall through the tunnel.
     if ($vpnOn) {
         $code = Set-FierSecVpn $false $tunnel
-        Write-AttackLog "Disconnected the VPN (code $code)"
+        Write-AttackLog "Disconnected the VPN (code $code)" "firewall"
     }
 
     # 3. Isolate. If any of it fails, put everything back.
     try {
         Set-AttackFirewall
     } catch {
-        Write-AttackLog "Isolation failed, undoing: $($_.Exception.Message)"
+        Write-AttackLog "Isolation failed, undoing: $($_.Exception.Message)" "firewall"
         [void](Restore-AttackFirewall (Read-AttackJson $AttackState))
         if ($vpnOn) { [void](Set-FierSecVpn $true $tunnel) }
         Remove-Item -LiteralPath $AttackState -ErrorAction SilentlyContinue
@@ -272,10 +293,13 @@ function Start-AttackMode([string]$tunnel) {
     $state.Leak = $leak
     Restart-AttackAdapters
 
-    # 5. Ransomware protection on.
+    # 5. Ransomware protection on, and AutoRun off for every drive type, so a
+    # USB drive plugged in now can't start anything (or carry malware away).
     $state.CfaOn = Set-AttackCfa 1
+    $state.AutoRunBefore = Set-AttackAutoRun 255
+    Write-AttackLog "Turned off AutoRun for all drives" "settings" @{ before = $state.AutoRunBefore }
     Save-AttackJson $AttackState $state
-    Write-AttackLog "Attack Mode is on. Test connection $(if ($leak) { "got through to $leak" } else { 'was blocked' }). Ransomware protection $(if ($state.CfaOn) { 'on' } else { 'could not be turned on' })."
+    Write-AttackLog -cat "firewall" -data @{ verified = (-not $leak); leak = $leak; cfaOn = $state.CfaOn } -text "Attack Mode is on. Test connection $(if ($leak) { "got through to $leak" } else { 'was blocked' }). Ransomware protection $(if ($state.CfaOn) { 'on' } else { 'could not be turned on' })."
     if ($leak) { return 9 }
     return 0
 }
@@ -288,14 +312,14 @@ function Repair-AttackMode {
     if (-not $state -or $state.Phase -ne "on") { return 11 }
     $known = @($state.Rules)
     $new = @((Get-AttackOpenRules) | Where-Object { $_.Name -notin $known })
-    foreach ($r in $new) { Write-AttackLog "Turned off a rule that appeared during Attack Mode: $($r.DisplayName) [$($r.Name)]" }
-    try { Set-AttackFirewall } catch { Write-AttackLog "Re-applying isolation failed: $($_.Exception.Message)"; return 5 }
+    foreach ($r in $new) { Write-AttackLog "Turned off a firewall rule that appeared during Attack Mode: $($r.DisplayName)" "firewall" @{ rule = $r.Name; name = $r.DisplayName } }
+    try { Set-AttackFirewall } catch { Write-AttackLog "Re-applying isolation failed: $($_.Exception.Message)" "firewall"; return 5 }
     $state.Disabled = @(@($state.Disabled) + @($new | ForEach-Object { $_.Name }) | Where-Object { $_ } | Select-Object -Unique)
     $leak = Test-AttackLeak
     $state.Verified = -not $leak
     $state.Leak = $leak
     Save-AttackJson $AttackState $state
-    Write-AttackLog "Re-applied isolation. Test connection $(if ($leak) { "got through to $leak" } else { 'was blocked' })."
+    Write-AttackLog -cat "firewall" -text "Re-applied isolation. Test connection $(if ($leak) { "got through to $leak" } else { 'was blocked' })."
     if ($leak) { return 9 }
     return 0
 }
@@ -310,9 +334,15 @@ function Stop-AttackMode([bool]$keepCfa, [string[]]$keepOff) {
     }
     $ok = Restore-AttackFirewall $state $keepOff
     if (-not $keepCfa -and [int]$state.CfaBefore -in 0, 2 -and $state.CfaOn) { [void](Set-AttackCfa ([int]$state.CfaBefore)) }
+    if ($state.PSObject.Properties["AutoRunBefore"]) {
+        # Put back what was there, so AutoRun stays off if it was off before.
+        $before = $state.AutoRunBefore
+        [void](Set-AttackAutoRun $before)
+        Write-AttackLog "Put AutoRun back as it was ($(if ($null -eq $before) { 'Windows default' } else { $before }))" "restore" @{ value = $before }
+    }
     if ($state.VpnWasOn) {
         $code = Set-FierSecVpn $true ([string]$state.Tunnel)
-        Write-AttackLog "Reconnected the VPN (code $code)"
+        Write-AttackLog "Reconnected the VPN (code $code)" "restore"
     }
     Set-AttackExitShortcut $false
     $ended = Join-Path $AttackDir "last-session.json"
@@ -320,7 +350,7 @@ function Stop-AttackMode([bool]$keepCfa, [string[]]$keepOff) {
     $state.Phase = "ended"
     Save-AttackJson $ended $state
     Remove-Item -LiteralPath $AttackState -Force
-    Write-AttackLog "Attack Mode ended. Firewall $(if ($ok) { 'restored' } else { 'NOT fully restored, see above' })."
+    Write-AttackLog "Attack Mode ended. Firewall $(if ($ok) { 'restored' } else { 'NOT fully restored, see above' })." "mode" @{ restored = $ok; keptOff = @($keepOff); cfaKept = $keepCfa }
     if (-not $ok) { return 5 }
     return 0
 }
@@ -329,12 +359,12 @@ function Stop-AttackMode([bool]$keepCfa, [string[]]$keepOff) {
 
 function Stop-AttackProcess([int]$procId) {
     $why = Get-AttackProtectedReason $procId -Strict
-    if ($why) { Write-AttackLog "Refused to stop process $procId ($why)"; return 8 }
+    if ($why) { Write-AttackLog "Refused to stop process $procId ($why)" "process" @{ pid = $procId }; return 8 }
     $p = Get-Process -Id $procId -ErrorAction SilentlyContinue
     if (-not $p) { return 0 }
     $path = Get-AttackImagePath $procId
     Stop-Process -Id $procId -Force -ErrorAction Stop
-    Write-AttackLog "Stopped $($p.ProcessName) (process $procId, $path)"
+    Write-AttackLog "Stopped $($p.ProcessName) (process $procId)" "process" @{ pid = $procId; path = $path }
     return 0
 }
 
@@ -349,14 +379,14 @@ function Invoke-AttackQuarantine([string]$program) {
     $path = Get-AttackFilePath $program
     if (-not $path) { return 4 }
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return 4 }
-    if (Test-AttackProtectedFile $path) { Write-AttackLog "Refused to quarantine $path"; return 8 }
+    if (Test-AttackProtectedFile $path) { Write-AttackLog "Refused to quarantine $path" "quarantine" @{ path = $path }; return 8 }
 
     # Stop every copy of it that's running.
     foreach ($proc in Get-Process) {
         $ip = Get-AttackImagePath $proc.Id
         if ($ip -and $ip -ieq $path -and -not (Get-AttackProtectedReason $proc.Id -Strict)) {
             Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-            Write-AttackLog "Stopped $($proc.ProcessName) (process $($proc.Id)) before quarantine"
+            Write-AttackLog "Stopped $($proc.ProcessName) (process $($proc.Id)) before quarantine" "process" @{ pid = $proc.Id; path = $path }
         }
     }
     Start-Sleep -Milliseconds 700
@@ -371,7 +401,7 @@ function Invoke-AttackQuarantine([string]$program) {
     try {
         Move-Item -LiteralPath $path -Destination $dest -Force -ErrorAction Stop
     } catch {
-        Write-AttackLog "Couldn't quarantine $path, it's in use: $($_.Exception.Message)"
+        Write-AttackLog "Couldn't quarantine $path, it's in use" "quarantine" @{ path = $path; sha256 = $hash }
         return 12
     }
     # Take the folder's lock instead of the permissions it had before.
@@ -382,7 +412,7 @@ function Invoke-AttackQuarantine([string]$program) {
     $list += [pscustomobject]@{ Id = $id; Path = $path; Sha256 = $hash; At = (Get-Date).ToString("o") }
     Initialize-AttackDir
     Save-AttackJson $AttackQIndex @($list)
-    Write-AttackLog "Quarantined $path (SHA-256 $hash)"
+    Write-AttackLog "Quarantined $path" "quarantine" @{ path = $path; sha256 = $hash; id = $id }
     return 0
 }
 
@@ -394,14 +424,14 @@ function Restore-AttackQuarantine([string]$id, [bool]$delete) {
     $file = Join-Path $AttackQDir "$id.quarantine"
     if ($delete) {
         Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
-        Write-AttackLog "Deleted quarantined file (was $($item.Path))"
+        Write-AttackLog "Deleted quarantined file (was $($item.Path))" "quarantine" @{ path = $item.Path; sha256 = $item.Sha256 }
     } else {
         if (Test-Path -LiteralPath $item.Path) { return 13 }
         New-Item -ItemType Directory -Path (Split-Path $item.Path) -Force | Out-Null
         Move-Item -LiteralPath $file -Destination $item.Path -ErrorAction Stop
         icacls $item.Path /reset | Out-Null   # its new folder's permissions, without the quarantine lock
         if ($item.Path -match '\.exe$') { try { Remove-AppBlock $item.Path } catch { } }
-        Write-AttackLog "Restored $($item.Path) from quarantine"
+        Write-AttackLog "Restored $($item.Path) from quarantine" "restore" @{ path = $item.Path; sha256 = $item.Sha256 }
     }
     Save-AttackJson $AttackQIndex @($list | Where-Object { $_.Id -ne $id })
     return 0
@@ -453,7 +483,7 @@ function Disable-AttackStartup($j) {
     Initialize-AttackDir
     $list = @(Read-AttackList $AttackStartupOff) + [pscustomobject]$rec
     Save-AttackJson $AttackStartupOff @($list)
-    Write-AttackLog "Turned off startup entry: $($rec.Kind) $($rec.Location) $($rec.Name)"
+    Write-AttackLog "Turned off startup entry $($rec.Name)" "startup" @{ kind = $rec.Kind; location = $rec.Location; name = $rec.Name; value = $rec.Value }
     return 0
 }
 
@@ -472,7 +502,7 @@ function Enable-AttackStartup([string]$id) {
         }
     }
     Save-AttackJson $AttackStartupOff @($list | Where-Object { $_.Id -ne $id })
-    Write-AttackLog "Turned startup entry back on: $($rec.Kind) $($rec.Location) $($rec.Name)"
+    Write-AttackLog "Turned startup entry $($rec.Name) back on" "restore" @{ kind = $rec.Kind; location = $rec.Location; name = $rec.Name }
     return 0
 }
 
@@ -483,7 +513,7 @@ function Repair-AttackSetting($j) {
             $watchdog = Join-Path $AttackRoot "watchdog.ps1"
             if (-not (Test-Path $watchdog)) { return 5 }
             & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $watchdog | Out-Null
-            Write-AttackLog "Pointed DNS back at FierSec"
+            Write-AttackLog "Pointed DNS back at FierSec" "settings"
         }
         "hosts" {
             $hosts = Join-Path $env:SystemRoot "System32\drivers\etc\hosts"
@@ -493,12 +523,12 @@ function Repair-AttackSetting($j) {
             (Get-Item -LiteralPath $hosts).Attributes = "Normal"   # malware sometimes makes it read-only
             [IO.File]::WriteAllText($hosts, $clean, [Text.Encoding]::ASCII)
             Clear-DnsClientCache
-            Write-AttackLog "Reset the hosts file (old copy kept in $AttackDir)"
+            Write-AttackLog "Reset the hosts file (old copy kept in $AttackDir)" "settings"
         }
         "winhttp" {
             $old = (& netsh.exe winhttp show proxy) -join " "
             & netsh.exe winhttp reset proxy | Out-Null
-            Write-AttackLog "Removed the WinHTTP proxy (was: $old)"
+            Write-AttackLog "Removed the WinHTTP proxy" "settings" @{ was = $old }
         }
         "firewall" {
             $name = [string]$j.Name
@@ -513,7 +543,7 @@ function Repair-AttackSetting($j) {
                 $state.Disabled = @(@($state.Disabled) + $name | Where-Object { $_ } | Select-Object -Unique)
                 Save-AttackJson $AttackState $state
             }
-            Write-AttackLog "Turned off firewall rule $($rule.DisplayName) [$name]"
+            Write-AttackLog "Turned off firewall rule $($rule.DisplayName)" "firewall" @{ rule = $name; name = $rule.DisplayName }
         }
         default { return 4 }
     }
@@ -537,7 +567,7 @@ function Invoke-AttackAction([string]$action) {
         }
         "attack-reapply"      { return (Repair-AttackMode) }
         "attack-offline-scan" {
-            Write-AttackLog "Starting Microsoft Defender Offline scan (the PC restarts)"
+            Write-AttackLog "Started Microsoft Defender Offline scan (the PC restarts)" "defender"
             Start-MpWDOScan -ErrorAction Stop | Out-Null
             return 0
         }

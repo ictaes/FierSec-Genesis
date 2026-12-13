@@ -825,9 +825,14 @@ function Update-Defender {
             if ($kind -eq "update") {
                 if ($code -eq 0) { Notify "Defender's virus definitions are up to date." "Info"; Add-ReportEvent "fixed" "Updated Defender's virus definitions" }
                 else { Notify "Defender couldn't update its definitions. Check the internet connection." }
+                if (Test-AttackActive) { Write-AttackUserLog "Defender definition update $(if ($code -eq 0) { 'finished' } else { "failed (code $code)" })" "defender" @{ scan = "update"; exitCode = $code } }
             } else {
                 $after = Get-ThreatCount
                 if ($code -eq 0) { Add-ReportEvent "scan" "Defender $kind scan finished" }
+                if (Test-AttackActive) {
+                    Write-AttackUserLog "Defender $kind scan $(if ($code -eq 0) { 'finished' } else { "didn't finish (code $code)" }), $([Math]::Max(0, $after - $script:ThreatsBefore)) new threat(s)" "defender" @{ scan = $kind; exitCode = $code; newThreats = [Math]::Max(0, $after - $script:ThreatsBefore) }
+                    [void](Write-AttackDefenderFindings)
+                }
                 if ($after -gt $script:ThreatsBefore) {
                     Notify "Defender $kind scan found $($after - $script:ThreatsBefore) threat(s) and dealt with them. See More > Show threat history."
                 } elseif ($code -eq 0) {
@@ -917,6 +922,7 @@ function Start-DefenderJob([string]$kind, [switch]$NoAsk) {
     $script:ThreatsBefore = Get-ThreatCount
     $script:ScanProc = Start-Process -FilePath $MpCmd -ArgumentList $args2 -WindowStyle Hidden -PassThru
     if ($kind -ne "update") { Notify "Defender $kind scan started. FierSec will tell you when it's done." "Info" }
+    if (Test-AttackActive) { Write-AttackUserLog "Defender $(if ($kind -eq 'update') { 'definition update' } else { "$kind scan" }) started" "defender" @{ scan = $kind } }
     Update-Defender
 }
 
@@ -941,6 +947,7 @@ function Set-DefenderSwitch([string]$name, [bool]$on) {
 # ---------- Liminary Attack Mode (attack-mode.ps1, its window in attack-ui.ps1) ----------
 . (Join-Path $PSScriptRoot "attack-mode.ps1")
 . (Join-Path $PSScriptRoot "attack-ui.ps1")
+. (Join-Path $PSScriptRoot "attack-timeline.ps1")
 
 # ---------- Actions ----------
 function Set-Protection([bool]$enabled, [int]$minutes = 0) {

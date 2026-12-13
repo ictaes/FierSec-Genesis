@@ -187,7 +187,9 @@ at the bottom of the window, or from the tray menu.
   cuts connections that were already open. Then FierSec tries to reach the
   internet itself: if that works, it tells you to unplug the network.
 - Disconnects the VPN, and stops it reconnecting by itself.
-- Turns on ransomware protection (controlled folder access).
+- Turns on ransomware protection (controlled folder access), and turns
+  off AutoPlay and AutoRun, so a USB drive plugged in can't start
+  anything by itself. Both go back to how they were when it ends.
 - Starts a Defender full scan. While it's on, a quick scan runs every 2
   hours, and Update Defender uses Defender's direct download from
   Microsoft.
@@ -218,7 +220,21 @@ at the bottom of the window, or from the tray menu.
 - **If it's bad**: what to do, in order: emergency shutdown if files are
   being encrypted, the Offline scan, changing passwords from another
   device, calling your bank, and when to reset Windows instead.
-- **Log**: everything you did and everything FierSec noticed.
+- **Timeline**: every event of each Attack Mode session, in order:
+  firewall changes, flagged programs (with their SHA-256), startup
+  changes, settings found and fixed, Defender scans and detections (threat
+  name, files, what Defender did), quarantine, and every restore step.
+  Pick a session and **Export** it as an HTML report, plus a `.json` and
+  a `.csv` with the same events for other tools. Your user name, profile
+  folder and PC name are hidden in exports unless you untick the box.
+
+The timeline comes from two logs: `C:\Program Files\FierSec\AttackMode\events.jsonl`
+(changes made with Administrator rights; only Administrators can edit it)
+and `%LOCALAPPDATA%\FierSec\attack-events.jsonl` (what the app saw and
+did). Each line holds a hash of the line before, so an edited or deleted
+line breaks the chain, and the timeline and report say which log is
+intact. That shows tampering but can't prevent it: malware with
+Administrator rights could rewrite a whole log.
 
 FierSec keeps checking every minute: new suspicious programs, new startup
 entries, Defender finding something, and anything undoing the isolation
