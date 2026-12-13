@@ -8,10 +8,10 @@
 set -eu
 cd "$(dirname "$0")"
 VERSION="${1:-$(cat ../VERSION)}"
-LLAMA_TAG="b13235"                       # llama.cpp release to bundle
-LLAMA_ZIP="llama-$LLAMA_TAG-bin-win-vulkan-x64.zip"
-# SHA-256 of that zip. Empty: take GitHub's published digest for the asset
-# (needs the gh CLI), print it, and fail so it gets pinned here.
+# llama.cpp release to bundle. "auto" takes the newest release that has a
+# Windows Vulkan build (not every tag gets one). Set LLAMA_TAG=bNNNN to pin.
+LLAMA_TAG="${LLAMA_TAG:-auto}"
+# SHA-256 of the zip. Empty: use the digest GitHub publishes for the asset.
 LLAMA_SHA256="${LLAMA_SHA256:-}"
 
 rm -rf stage dist
@@ -21,20 +21,28 @@ printf '%s\n' "$VERSION" > stage/VERSION
 cp ../../windows/gui/fiersec.ico stage/
 
 if [ -n "${LLAMA_ZIP_FILE:-}" ]; then
-  cp "$LLAMA_ZIP_FILE" "stage/$LLAMA_ZIP"     # for offline test builds
+  # Offline test builds: a local zip stands in for the download.
+  [ "$LLAMA_TAG" = auto ] && LLAMA_TAG=local
+  LLAMA_ZIP="llama-$LLAMA_TAG-bin-win-vulkan-x64.zip"
+  cp "$LLAMA_ZIP_FILE" "stage/$LLAMA_ZIP"
+  [ -n "$LLAMA_SHA256" ] || LLAMA_SHA256=$(sha256sum "stage/$LLAMA_ZIP" | cut -d' ' -f1)
 else
+  # Needs the gh CLI (GH_TOKEN in GitHub Actions).
+  if [ "$LLAMA_TAG" = auto ]; then
+    LLAMA_TAG=$(gh api "repos/ggml-org/llama.cpp/releases?per_page=30" \
+      --jq '[.[] | select(.draft == false and .prerelease == false) | select(any(.assets[]; .name | test("^llama-b[0-9]+-bin-win-vulkan-x64\\.zip$")))][0].tag_name')
+    [ -n "$LLAMA_TAG" ] && [ "$LLAMA_TAG" != null ] || { echo "No llama.cpp release with a Windows Vulkan build found" >&2; exit 1; }
+  fi
+  LLAMA_ZIP="llama-$LLAMA_TAG-bin-win-vulkan-x64.zip"
+  echo "Bundling llama.cpp $LLAMA_TAG ($LLAMA_ZIP)"
+  if [ -z "$LLAMA_SHA256" ]; then
+    LLAMA_SHA256=$(gh api "repos/ggml-org/llama.cpp/releases/tags/$LLAMA_TAG" \
+      --jq ".assets[] | select(.name == \"$LLAMA_ZIP\") | .digest" | sed 's/^sha256://')
+    [ -n "$LLAMA_SHA256" ] && [ "$LLAMA_SHA256" != null ] || { echo "GitHub has no digest for $LLAMA_ZIP; set LLAMA_SHA256." >&2; exit 1; }
+  fi
   curl -fsSL --retry 3 -o "stage/$LLAMA_ZIP" "https://github.com/ggml-org/llama.cpp/releases/download/$LLAMA_TAG/$LLAMA_ZIP"
 fi
 ACTUAL=$(sha256sum "stage/$LLAMA_ZIP" | cut -d' ' -f1)
-if [ -z "$LLAMA_SHA256" ]; then
-  if [ -n "${LLAMA_ZIP_FILE:-}" ]; then
-    LLAMA_SHA256="$ACTUAL"
-  else
-    LLAMA_SHA256=$(gh api "repos/ggml-org/llama.cpp/releases/tags/$LLAMA_TAG" \
-      --jq ".assets[] | select(.name == \"$LLAMA_ZIP\") | .digest" | sed 's/^sha256://')
-    [ -n "$LLAMA_SHA256" ] || { echo "GitHub has no digest for $LLAMA_ZIP; pin LLAMA_SHA256 by hand." >&2; exit 1; }
-  fi
-fi
 [ "$ACTUAL" = "$LLAMA_SHA256" ] || { echo "$LLAMA_ZIP: SHA-256 $ACTUAL, expected $LLAMA_SHA256" >&2; exit 1; }
 echo "$LLAMA_ZIP OK ($ACTUAL)"
 unzip -q -o "stage/$LLAMA_ZIP" -d stage/llama

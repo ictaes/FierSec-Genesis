@@ -77,5 +77,5 @@ workflow builds `AskFierSec-Setup.exe` and publishes it as release
 `assistant-vX.Y.Z`. Those releases are never marked *latest*, so the main
 app's own update check isn't affected. To change the model, update
 `assistant/model.json` (the workflow checks its SHA-256 and size against
-Hugging Face). The bundled llama.cpp version is `LLAMA_TAG` in
+Hugging Face). The bundled llama.cpp is the newest release with a Windows Vulkan build (checked against GitHub's published SHA-256), unless `LLAMA_TAG` pins one in
 `assistant/installer/build.sh`.
