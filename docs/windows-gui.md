@@ -75,6 +75,36 @@ Windows (UAC) prompt. If Tamper Protection or a work policy manages
 Defender, the app says so and you change it in Windows Security instead.
 It warns you if Defender's real-time protection gets turned off.
 
+## Security checkup
+
+The **Security checkup** card gives this PC one score out of 100 and a
+grade (Excellent, Good, Needs work, At risk). **Open checkup** lists every
+check, worst first, each with a plain-words reason and, where it's safe, a
+button that fixes it or opens the right Windows page.
+
+| Area | What it checks |
+| --- | --- |
+| Windows | This Windows version still gets security updates; updates installed in the last 40 days, not paused, no restart pending; Secure Boot; memory integrity |
+| Protection | Windows Firewall on for every network; Defender real-time protection, definitions under 3 days old, Tamper Protection, potentially unwanted app blocking, network protection; SmartScreen; BitLocker or device encryption on the system drive |
+| Risky settings | User Account Control at the Windows default or stricter; Remote Desktop off; old SMBv1 file sharing off; Guest account off; Remote Assistance off; file extensions shown; AutoPlay off |
+
+Each check counts by how much it matters (Defender, firewall and updates
+the most). A warning counts half; checks that don't apply to this PC, such
+as BitLocker on Windows Home without device encryption, aren't counted.
+
+**Fix N now** makes every safe change in one go, behind a single Windows
+(UAC) prompt, through the small helper `checkup-fix.ps1`. It leaves out
+changes that might break something you use: turning off Remote Desktop or
+SMBv1 asks about each one, and things only you can change (Tamper
+Protection, BitLocker, Secure Boot, memory integrity, installing updates)
+open the right Windows page instead. Showing file extensions and turning
+off AutoPlay only change your own account, so they need no prompt.
+
+The checkup runs shortly after the app starts and every 6 hours. If
+something that passed before now fails (for example the firewall was
+turned off), the app tells you. The latest result and a short score
+history are kept in `%APPDATA%\FierSec\checkup.json`.
+
 ## Updates
 
 When a new version is out, the app shows a notification and a green
