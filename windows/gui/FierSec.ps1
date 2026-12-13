@@ -155,9 +155,9 @@ $Grey  = Rgb 107 114 128
 $Blue  = Rgb 37 99 235
 $White = [System.Drawing.Color]::White
 if ($script:Dark) {
-    $C = @{ Bg = (Rgb 17 19 24); Card = (Rgb 28 31 38); Text = (Rgb 243 244 246); Muted = (Rgb 156 163 175); Border = (Rgb 42 46 55); Track = (Rgb 42 46 55); Hover = (Rgb 38 42 51) }
+    $C = @{ Bg = (Rgb 17 19 24); Card = (Rgb 28 31 38); Text = (Rgb 243 244 246); Muted = (Rgb 156 163 175); Border = (Rgb 42 46 55); Track = (Rgb 42 46 55); Hover = (Rgb 38 42 51); Side = (Rgb 22 24 30); Select = (Rgb 34 38 46) }
 } else {
-    $C = @{ Bg = (Rgb 243 244 246); Card = $White; Text = (Rgb 17 24 39); Muted = (Rgb 107 114 128); Border = (Rgb 229 231 235); Track = (Rgb 229 231 235); Hover = (Rgb 243 244 246) }
+    $C = @{ Bg = (Rgb 243 244 246); Card = $White; Text = (Rgb 17 24 39); Muted = (Rgb 107 114 128); Border = (Rgb 229 231 235); Track = (Rgb 229 231 235); Hover = (Rgb 243 244 246); Side = (Rgb 232 234 238); Select = $White }
 }
 
 # ---------- Shield artwork (drawn here, so there are no image files to ship) ----------
@@ -223,40 +223,145 @@ function Add-Label($parent, [int]$x, [int]$y, [int]$w, [int]$h, [string]$text, $
     return $l
 }
 
-# A white or dark card with a 1px border.
+# ---------- Rounded shapes ----------
+function New-RoundPath([single]$x, [single]$y, [single]$w, [single]$h, [single]$r) {
+    $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $d = [Math]::Min($r * 2, [Math]::Min($w, $h))
+    if ($d -le 0) { $path.AddRectangle((New-Object System.Drawing.RectangleF $x, $y, $w, $h)); return $path }
+    $path.AddArc($x, $y, $d, $d, 180, 90)
+    $path.AddArc($x + $w - $d, $y, $d, $d, 270, 90)
+    $path.AddArc($x + $w - $d, $y + $h - $d, $d, $d, 0, 90)
+    $path.AddArc($x, $y + $h - $d, $d, $d, 90, 90)
+    $path.CloseFigure()
+    return $path
+}
+function Shade([System.Drawing.Color]$c, [int]$by) {
+    $f = { param($v) [Math]::Max(0, [Math]::Min(255, $v + $by)) }
+    return [System.Drawing.Color]::FromArgb((& $f $c.R), (& $f $c.G), (& $f $c.B))
+}
+function Mix([System.Drawing.Color]$a, [System.Drawing.Color]$b, [double]$t) {
+    return [System.Drawing.Color]::FromArgb([int]($a.R + ($b.R - $a.R) * $t), [int]($a.G + ($b.G - $a.G) * $t), [int]($a.B + ($b.B - $a.B) * $t))
+}
+
+$CardRadius = 10
+$script:CardSet = @{}       # cards, so their parent can draw smooth corners
+$script:HookedParents = @{}
+
+# A card's own corners are clipped (which looks jagged), so its parent also
+# draws a smooth, anti-aliased outline underneath every card it holds.
+function Register-CardParent($parent) {
+    if (-not $parent -or $script:HookedParents.ContainsKey($parent)) { return }
+    $script:HookedParents[$parent] = $true
+    $parent.Add_Paint({
+        param($s, $e)
+        try {
+            $g = $e.Graphics
+            $g.SmoothingMode = "AntiAlias"
+            $fill = New-Object System.Drawing.SolidBrush $C.Card
+            $pen = New-Object System.Drawing.Pen $C.Border
+            foreach ($ch in $s.Controls) {
+                if (-not $ch.Visible -or -not $script:CardSet.ContainsKey($ch)) { continue }
+                $path = New-RoundPath ($ch.Left - 0.5) ($ch.Top - 0.5) $ch.Width $ch.Height ($CardRadius + 0.5)
+                $g.FillPath($fill, $path); $g.DrawPath($pen, $path); $path.Dispose()
+            }
+            $fill.Dispose(); $pen.Dispose()
+        } catch { }
+    })
+}
+
+function Set-CardRegion($p) {
+    $path = New-RoundPath 0 0 $p.Width $p.Height $CardRadius
+    $p.Region = New-Object System.Drawing.Region $path
+}
+
+# A card with rounded corners and a 1px border.
 function Add-Card($parent, [int]$x, [int]$y, [int]$w, [int]$h) {
     $p = Add-Control $parent "Panel" $x $y $w $h
     $p.BackColor = $C.Card
+    $script:CardSet[$p] = $true
+    Set-CardRegion $p
+    Register-CardParent $parent
+    $p.Add_SizeChanged({ param($s, $e) Set-CardRegion $s })
+    $p.Add_ParentChanged({ param($s, $e) Register-CardParent $s.Parent })
     $p.Add_Paint({
         param($s, $e)
-        $pen = New-Object System.Drawing.Pen $C.Border
-        $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1)
-        $pen.Dispose()
+        try {
+            $e.Graphics.SmoothingMode = "AntiAlias"
+            $pen = New-Object System.Drawing.Pen $C.Border
+            $path = New-RoundPath 0 0 ($s.Width - 1) ($s.Height - 1) $CardRadius
+            $e.Graphics.DrawPath($pen, $path)
+            $path.Dispose(); $pen.Dispose()
+        } catch { }
     })
     return $p
 }
 
-# Flat button. Primary = filled with the accent colour; otherwise outlined.
+# Rounded button, drawn by hand. Primary = filled with the accent colour;
+# otherwise a quiet outlined button. Style lives in $script:BtnState, since
+# other code uses the button's Tag.
+$script:BtnState = @{}
 function Add-Button($parent, [int]$x, [int]$y, [int]$w, [int]$h, [string]$text, [bool]$primary = $false) {
     $b = Add-Control $parent "Button" $x $y $w $h $text
     $b.FlatStyle = "Flat"
+    $b.FlatAppearance.BorderSize = 0
     $b.Font = $font
     $b.Cursor = [System.Windows.Forms.Cursors]::Hand
     $b.UseVisualStyleBackColor = $false
+    $script:BtnState[$b] = @{ Primary = $primary; Accent = $Blue; Hover = $false; Down = $false }
+    $b.Add_MouseEnter({ param($s, $e) $script:BtnState[$s].Hover = $true; $s.Invalidate() })
+    $b.Add_MouseLeave({ param($s, $e) $script:BtnState[$s].Hover = $false; $script:BtnState[$s].Down = $false; $s.Invalidate() })
+    $b.Add_MouseDown({ param($s, $e) $script:BtnState[$s].Down = $true; $s.Invalidate() })
+    $b.Add_MouseUp({ param($s, $e) $script:BtnState[$s].Down = $false; $s.Invalidate() })
+    $b.Add_Paint({ param($s, $e) Paint-Button $s $e })
     Set-ButtonStyle $b $primary $Blue
     return $b
 }
+
+function Paint-Button($s, $e) {
+    try {
+        $st = $script:BtnState[$s]
+        if (-not $st) { return }
+        $g = $e.Graphics
+        $g.SmoothingMode = "AntiAlias"
+        $bg = $s.Parent.BackColor
+        if ($bg.A -lt 255) { $bg = $C.Bg }
+        $g.Clear($bg)
+        if ($st.Primary) {
+            $fill = $st.Accent
+            if ($st.Down) { $fill = Shade $fill -36 } elseif ($st.Hover) { $fill = Shade $fill -18 }
+            if (-not $s.Enabled) { $fill = Mix $fill $bg 0.55 }
+            $ink = $White; $edge = $null
+        } else {
+            $fill = if ($st.Down) { Shade $C.Hover $(if ($script:Dark) { 10 } else { -10 }) } elseif ($st.Hover) { $C.Hover } else { $C.Card }
+            if ($fill.ToArgb() -eq $bg.ToArgb() -and -not $st.Hover) { $fill = $C.Card }
+            $ink = if ($s.Enabled) { $C.Text } else { $C.Muted }
+            $edge = $C.Border
+        }
+        $path = New-RoundPath 0.5 0.5 ($s.Width - 1.5) ($s.Height - 1.5) 8
+        $brush = New-Object System.Drawing.SolidBrush $fill
+        $g.FillPath($brush, $path); $brush.Dispose()
+        if ($edge) { $pen = New-Object System.Drawing.Pen $edge; $g.DrawPath($pen, $path); $pen.Dispose() }
+        $path.Dispose()
+        $flags = [System.Windows.Forms.TextFormatFlags]"HorizontalCenter, VerticalCenter, EndEllipsis, SingleLine, NoPrefix"
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $s.Text, $s.Font, $s.ClientRectangle, $ink, $flags)
+    } catch { }
+}
+
 function Set-ButtonStyle($b, [bool]$primary, [System.Drawing.Color]$accent) {
+    # Kept so the button still looks right if custom drawing ever fails.
     if ($primary) {
         $b.BackColor = $accent; $b.ForeColor = $White
-        $b.FlatAppearance.BorderColor = $accent
-        $b.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb([Math]::Max(0, $accent.R - 20), [Math]::Max(0, $accent.G - 20), [Math]::Max(0, $accent.B - 20))
     } else {
         $b.BackColor = $C.Card; $b.ForeColor = $C.Text
-        $b.FlatAppearance.BorderColor = $C.Border
-        $b.FlatAppearance.MouseOverBackColor = $C.Hover
     }
-    $b.FlatAppearance.MouseDownBackColor = $b.FlatAppearance.MouseOverBackColor
+    $b.FlatAppearance.BorderColor = $b.BackColor
+    $b.FlatAppearance.MouseOverBackColor = $b.BackColor
+    $b.FlatAppearance.MouseDownBackColor = $b.BackColor
+    if ($script:BtnState.ContainsKey($b)) {
+        $script:BtnState[$b].Primary = $primary
+        $script:BtnState[$b].Accent = $accent
+    }
+    $b.Invalidate()
 }
 
 function Add-Link($parent, [int]$x, [int]$y, [int]$w, [int]$h, [string]$text) {
@@ -320,7 +425,34 @@ Set-DarkTitleBar $form
 
 # Status card: big coloured banner that says, in words, whether you're safe.
 $hero = Add-Control $form "Panel" $M $M $CW 96
-$hero.BackColor = $Grey
+$hero.BackColor = $C.Bg
+$hero.Tag = $Grey
+$hero.Add_Paint({
+    param($s, $e)
+    try {
+        $g = $e.Graphics
+        $g.SmoothingMode = "AntiAlias"
+        $col = [System.Drawing.Color]$s.Tag
+        $rect = New-Object System.Drawing.RectangleF 0, 0, $s.Width, $s.Height
+        $brush = New-Object System.Drawing.Drawing2D.LinearGradientBrush $rect, (Shade $col 22), (Shade $col -14), ([single]35)
+        $path = New-RoundPath 0 0 ($s.Width - 0.5) ($s.Height - 0.5) 14
+        $g.FillPath($brush, $path)
+        # A faint large shield in the corner, for depth.
+        $ghost = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(28, 255, 255, 255))
+        $k = $s.Height / 22.0; $ox = $s.Width - 15 * $k; $oy = -2 * $k
+        $pts = [System.Drawing.PointF[]]@(
+            (New-Object System.Drawing.PointF ($ox + 8 * $k), ($oy)),
+            (New-Object System.Drawing.PointF ($ox + 15 * $k), ($oy + 2.5 * $k)),
+            (New-Object System.Drawing.PointF ($ox + 14.5 * $k), ($oy + 9 * $k)),
+            (New-Object System.Drawing.PointF ($ox + 8 * $k), ($oy + 16 * $k)),
+            (New-Object System.Drawing.PointF ($ox + 1.5 * $k), ($oy + 9 * $k)),
+            (New-Object System.Drawing.PointF ($ox + 1 * $k), ($oy + 2.5 * $k)))
+        $g.SetClip($path)
+        $g.FillPolygon($ghost, $pts)
+        $g.ResetClip()
+        $brush.Dispose(); $ghost.Dispose(); $path.Dispose()
+    } catch { }
+})
 $heroPic = Add-Control $hero "PictureBox" 18 22 52 52
 $heroPic.BackColor = [System.Drawing.Color]::Transparent
 $heroPic.Image = $HeroArt.unknown
@@ -360,18 +492,27 @@ foreach ($t in @(
     @{ k = "threats"; l = "Threats stopped" },
     @{ k = "total";   l = "Lookups" })) {
     $x = 16 + $i * $tileW
-    $Tiles[$t.k] = Add-Label $stats $x 32 ($tileW - 4) 32 "-" $fontNum $C.Text
+    $Tiles[$t.k] = Add-Label $stats $x 32 ($tileW - 4) 32 "-" $fontNum $(if ($t.k -eq "blocked") { $Green } else { $C.Text })
     [void](Add-Label $stats ($x + 2) 64 ($tileW - 4) 18 $t.l $fontSmall $C.Muted)
     $i++
 }
-$barTrack = Add-Control $stats "Panel" 16 92 ($CW - 32) 6
-$barTrack.BackColor = $C.Track
+$barTrack = Add-Control $stats "Panel" 16 92 ($CW - 32) 8
+$barTrack.BackColor = $C.Card
 # The filled part is drawn, from the share stored in Tag (0 to 1).
 $barTrack.Tag = 0.0
 $barTrack.Add_Paint({
     param($s, $e)
-    $w = [int]([double]$s.Width * [double]$s.Tag)
-    if ($w -gt 0) { $e.Graphics.FillRectangle((New-Object System.Drawing.SolidBrush $Green), 0, 0, $w, $s.Height) }
+    try {
+        $g = $e.Graphics; $g.SmoothingMode = "AntiAlias"
+        $h = $s.Height - 1
+        $track = New-RoundPath 0 0 ($s.Width - 1) $h ($h / 2)
+        $g.FillPath((New-Object System.Drawing.SolidBrush $C.Track), $track); $track.Dispose()
+        $w = [int](([double]$s.Width - 1) * [double]$s.Tag)
+        if ($w -gt 1) {
+            $bar = New-RoundPath 0 0 ([Math]::Max($w, $h)) $h ($h / 2)
+            $g.FillPath((New-Object System.Drawing.SolidBrush $Green), $bar); $bar.Dispose()
+        }
+    } catch { }
 })
 $lblPct = Add-Label $stats 16 102 ($CW - 32) 18 "" $fontSmall $C.Muted
 
@@ -389,6 +530,7 @@ for ($r = 0; $r -lt 5; $r++) {
 
 # VPN card.
 $y = $y + 254 + 12
+$LayoutMark = @{ prot = $y }
 $vpn = Add-Card $form $M $y $CW 76
 $dotVpn = Add-Dot $vpn 16 21
 $lblVpn = Add-Label $vpn 34 14 180 24 "VPN" $fontHead $C.Text
@@ -431,6 +573,7 @@ $miDefOpen = $defMenu.Items.Add("Open Windows Security")
 
 # Security checkup card.
 $y = $y + 118 + 12
+$LayoutMark.check = $y
 $checkupCard = Add-CheckupCard $form $M $y $CW
 $y = $y + $checkupCard.Height + 12
 
@@ -448,7 +591,141 @@ $lnkSettings = Add-Link $form $M $y 64 20 "Settings"
 $lnkUpdate = Add-Link $form ($M + 70) $y 150 20 "Check for updates"
 $lblUpdated = Add-Label $form ($M + 224) $y ($CW - 224) 20 "" $fontSmall $C.Muted
 $lblUpdated.TextAlign = "MiddleRight"
-$form.ClientSize = New-Object System.Drawing.Size $W, ($y + 20 + $M)
+
+# ---------- Sidebar and pages ----------
+# Everything above was laid out as one long column. Split it into pages
+# with a sidebar, so each part has room and the window isn't a scroll.
+$SideW = 156
+$Glyph = $null
+$installedFonts = @((New-Object System.Drawing.Text.InstalledFontCollection).Families | ForEach-Object { $_.Name })
+foreach ($f in "Segoe Fluent Icons", "Segoe MDL2 Assets") { if ($installedFonts -contains $f) { $Glyph = New-Object System.Drawing.Font($f, 11); break } }
+
+$side = New-Object System.Windows.Forms.Panel
+$side.Dock = "Left"; $side.Width = $SideW; $side.BackColor = $C.Side
+$content = New-Object System.Windows.Forms.Panel
+$content.Dock = "Fill"; $content.BackColor = $C.Bg
+
+$Pages = [ordered]@{}
+$PageDefs = @(
+    @{ Key = "home";  Title = "Overview";        Glyph = [char]0xE80F; Sub = "" },
+    @{ Key = "prot";  Title = "Protection";      Glyph = [char]0xEA18; Sub = "VPN and Microsoft Defender" },
+    @{ Key = "check"; Title = "Checkup & apps";  Glyph = [char]0xE9D9; Sub = "Security checkup, firewall and app alerts" }
+)
+foreach ($d in $PageDefs) {
+    $pg = New-Object System.Windows.Forms.Panel
+    $pg.Dock = "Fill"; $pg.AutoScroll = $true; $pg.BackColor = $C.Bg; $pg.Visible = $false
+    $content.Controls.Add($pg)
+    $Pages[$d.Key] = $pg
+    if ($d.Key -ne "home") {
+        [void](Add-Label $pg $M 14 $CW 32 $d.Title $fontTitle $C.Text)
+        [void](Add-Label $pg ($M + 1) 46 $CW 18 $d.Sub $fontSmall $C.Muted)
+    }
+}
+$PageTop = 76   # where content starts under a page title
+
+# Move each control to its page, keeping its place within its section.
+$footer = @($lnkSettings, $lnkUpdate, $lblUpdated)
+foreach ($ctl in @($form.Controls)) {
+    if ($ctl -eq $btnAttack -or $footer -contains $ctl) { continue }
+    $form.Controls.Remove($ctl)
+    if ($ctl.Top -lt $LayoutMark.prot) {
+        $Pages.home.Controls.Add($ctl)
+    } elseif ($ctl.Top -lt $LayoutMark.check) {
+        $ctl.Top = $ctl.Top - $LayoutMark.prot + $PageTop
+        $Pages.prot.Controls.Add($ctl)
+    } else {
+        $ctl.Top = $ctl.Top - $LayoutMark.check + $PageTop
+        $Pages.check.Controls.Add($ctl)
+    }
+}
+# A little breathing room at the bottom of each scrolling page.
+foreach ($pg in $Pages.Values) {
+    $bottom = 0
+    foreach ($ctl in $pg.Controls) { $bottom = [Math]::Max($bottom, $ctl.Bottom) }
+    [void](Add-Control $pg "Label" 0 ($bottom + 4) 1 $M)
+}
+
+# Sidebar: logo, page buttons, then Attack Mode and the footer at the bottom.
+$SideArt = @{}
+foreach ($k in $Looks.Keys) { $SideArt[$k] = New-ShieldBitmap 30 $Looks[$k].Color $White $Looks[$k].Mark }
+$sideLogo = Add-Control $side "PictureBox" 14 16 30 30
+$sideLogo.BackColor = [System.Drawing.Color]::Transparent
+$sideLogo.Image = $SideArt.unknown
+[void](Add-Label $side 50 14 ($SideW - 54) 20 "FierSec" $fontHead $C.Text)
+[void](Add-Label $side 51 33 ($SideW - 54) 16 "Genesis" $fontSmall $C.Muted)
+
+$script:NavItems = @{}
+$script:CurrentPage = ""
+$ny = 66
+foreach ($d in $PageDefs) {
+    $it = Add-Control $side "Panel" 8 $ny ($SideW - 16) 36
+    $it.BackColor = $C.Side
+    $it.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $script:NavItems[$d.Key] = @{ Panel = $it; Title = $d.Title; Glyph = $d.Glyph; Hover = $false }
+    $it.Tag = $d.Key
+    $it.Add_Click({ param($s, $e) Show-Page ([string]$s.Tag) })
+    $it.Add_MouseEnter({ param($s, $e) $script:NavItems[[string]$s.Tag].Hover = $true; $s.Invalidate() })
+    $it.Add_MouseLeave({ param($s, $e) $script:NavItems[[string]$s.Tag].Hover = $false; $s.Invalidate() })
+    $it.Add_Paint({
+        param($s, $e)
+        try {
+            $key = [string]$s.Tag; $n = $script:NavItems[$key]
+            $g = $e.Graphics; $g.SmoothingMode = "AntiAlias"
+            $g.Clear($C.Side)
+            $sel = $script:CurrentPage -eq $key
+            if ($sel -or $n.Hover) {
+                $path = New-RoundPath 0 0 ($s.Width - 1) ($s.Height - 1) 8
+                $g.FillPath((New-Object System.Drawing.SolidBrush $(if ($sel) { $C.Select } else { Mix $C.Side $C.Select 0.5 })), $path)
+                $path.Dispose()
+            }
+            if ($sel) {
+                $bar = New-RoundPath 0 9 3 ($s.Height - 18) 1.5
+                $g.FillPath((New-Object System.Drawing.SolidBrush $Green), $bar); $bar.Dispose()
+            }
+            $ink = if ($sel) { $C.Text } else { Mix $C.Text $C.Muted 0.5 }
+            $tx = 12
+            if ($Glyph) {
+                $gr = New-Object System.Drawing.Rectangle 10, 0, 22, $s.Height
+                [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$n.Glyph, $Glyph, $gr, $ink, [System.Windows.Forms.TextFormatFlags]"HorizontalCenter, VerticalCenter, NoPrefix")
+                $tx = 38
+            }
+            $tr = New-Object System.Drawing.Rectangle $tx, 0, ($s.Width - $tx - 4), $s.Height
+            $tf = if ($sel) { $fontHead } else { $font }
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $n.Title, $tf, $tr, $ink, [System.Windows.Forms.TextFormatFlags]"Left, VerticalCenter, EndEllipsis, NoPrefix")
+        } catch { }
+    })
+    $ny += 40
+}
+
+# Bottom of the sidebar, pinned so it stays visible on short screens.
+$sideFoot = New-Object System.Windows.Forms.Panel
+$sideFoot.Dock = "Bottom"; $sideFoot.Height = 132; $sideFoot.BackColor = $C.Side
+$side.Controls.Add($sideFoot)
+$form.Controls.Remove($btnAttack); $sideFoot.Controls.Add($btnAttack)
+$btnAttack.SetBounds(10, 0, $SideW - 20, 40)
+$btnAttack.Font = $font
+foreach ($ctl in $footer) { $form.Controls.Remove($ctl); $sideFoot.Controls.Add($ctl) }
+$lnkSettings.SetBounds(12, 52, $SideW - 24, 20)
+$lnkUpdate.SetBounds(12, 74, $SideW - 24, 20)
+$lblUpdated.SetBounds(12, 100, $SideW - 24, 18)
+$lblUpdated.TextAlign = "MiddleLeft"
+
+$form.Controls.Add($content)
+$form.Controls.Add($side)
+$content.BringToFront()
+
+function Show-Page([string]$key) {
+    if (-not $Pages.Contains($key)) { return }
+    $script:CurrentPage = $key
+    foreach ($k in @($Pages.Keys)) { $Pages[$k].Visible = ($k -eq $key) }
+    foreach ($n in $script:NavItems.Values) { $n.Panel.Invalidate() }
+}
+Show-Page "home"
+
+# Tall enough for the overview and the sidebar; pages scroll if needed.
+$homeBottom = 0
+foreach ($ctl in $Pages.home.Controls) { $homeBottom = [Math]::Max($homeBottom, $ctl.Bottom) }
+$form.ClientSize = New-Object System.Drawing.Size ($SideW + $W), ([Math]::Max($homeBottom, 66 + 40 * $PageDefs.Count + 140))
 
 # ---------- Tray ----------
 $tray = New-Object System.Windows.Forms.NotifyIcon
@@ -571,7 +848,8 @@ function Update-Ui {
     $btnAttack.Text = if ($atk) { "Liminary Attack Mode is ON: open" } else { "Liminary Attack Mode..." }
     $miAttack.Text = if ($atk) { "Liminary Attack Mode is ON..." } else { "Liminary Attack Mode..." }
 
-    $hero.BackColor = $Looks[$look].Color
+    $hero.Tag = $Looks[$look].Color; $hero.Invalidate()
+    if ($sideLogo) { $sideLogo.Image = $SideArt[$look] }
     $heroPic.Image = $HeroArt[$look]
     $lblProt.Text = $title
     $lblProtDetail.Text = $detail
@@ -1055,11 +1333,7 @@ function Open-FileCheck([string]$path = "") {
 function Show-Main {
     $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     # On short screens, fit the window and let it scroll.
-    if ($form.Height -gt $area.Height - 24 -and -not $form.AutoScroll) {
-        $form.AutoScroll = $true
-        $form.Width += [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth
-        $form.Height = $area.Height - 24
-    }
+    if ($form.Height -gt $area.Height - 24) { $form.Height = $area.Height - 24 }
     $form.Location = New-Object System.Drawing.Point ($area.Right - $form.Width - 12), ($area.Bottom - $form.Height - 12)
     $form.Show()
     $form.WindowState = "Normal"
