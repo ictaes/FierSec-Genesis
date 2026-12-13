@@ -7,31 +7,53 @@
   Runs as your normal user. Actions that need Administrator rights (VPN on
   or off, starting the blocking service) go through a UAC prompt.
 
-  Started by the shortcut that install-gui.ps1 creates. To run it by hand:
+  Started by the shortcuts that install-gui.ps1 creates. To run it by hand:
     powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File .\FierSec.ps1
+  -Background starts it in the tray without opening the window (used at
+  sign-in). Starting it again while it runs opens the running copy.
 #>
 [CmdletBinding()]
-param()
+param([switch]$Background)
 
 $ErrorActionPreference = "Stop"
+$LogFile = Join-Path $env:LOCALAPPDATA "FierSec\app-error.log"
+
+# The app has no console, so write any crash to a log and say so.
+trap {
+    $text = "$(Get-Date -Format s) $($_.Exception.Message)`r`n$($_.InvocationInfo.PositionMessage)`r`n$($_.ScriptStackTrace)`r`n"
+    try {
+        New-Item -ItemType Directory -Path (Split-Path $LogFile) -Force | Out-Null
+        Add-Content -Path $LogFile -Value $text
+    } catch { }
+    try {
+        Add-Type -AssemblyName System.Windows.Forms
+        [void][System.Windows.Forms.MessageBox]::Show("FierSec couldn't start:`n`n$($_.Exception.Message)`n`nDetails were saved to $LogFile", "FierSec Genesis", "OK", "Error")
+    } catch { }
+    exit 1
+}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
 # Sharp text on high-DPI screens, and a dark title bar in dark mode.
+$script:Native = $null
 try {
-    Add-Type -Namespace "" -Name FierSecNative -MemberDefinition @"
+    $script:Native = Add-Type -Name FierSecNative -Namespace FierSec -PassThru -MemberDefinition @"
 [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
 [System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(System.IntPtr hwnd, int attr, ref int value, int size);
 public static void DarkTitleBar(System.IntPtr hwnd) { int on = 1; DwmSetWindowAttribute(hwnd, 20, ref on, 4); }
 "@
-    [void][FierSecNative]::SetProcessDPIAware()
+    [void]$script:Native::SetProcessDPIAware()
 } catch { }
 
-# ---------- One copy only ----------
+# ---------- One copy only; starting it again opens the running copy ----------
+$script:ShowSignal = New-Object System.Threading.EventWaitHandle($false, "AutoReset", "Local\FierSecGenesisShow")
 $createdNew = $false
 $script:Mutex = New-Object System.Threading.Mutex($true, "Local\FierSecGenesisTray", [ref]$createdNew)
-if (-not $createdNew) { exit 0 }
+if (-not $createdNew) {
+    if (-not $Background) { [void]$script:ShowSignal.Set() }
+    exit 0
+}
 
 $AppName      = "FierSec Genesis"
 $AdminHelper  = Join-Path $PSScriptRoot "fiersec-admin.ps1"
@@ -255,7 +277,7 @@ function Set-DarkTitleBar($f) {
     if (-not $script:Dark) { return }
     $f.Add_HandleCreated({
         param($s, $e)
-        try { [FierSecNative]::DarkTitleBar($s.Handle) } catch { }
+        try { if ($script:Native) { $script:Native::DarkTitleBar($s.Handle) } } catch { }
     })
 }
 
@@ -282,9 +304,9 @@ Set-DarkTitleBar $form
 # Status card: big coloured banner that says, in words, whether you're safe.
 $hero = Add-Control $form "Panel" $M $M $CW 96
 $hero.BackColor = $Grey
-$heroArt = Add-Control $hero "PictureBox" 18 22 52 52
-$heroArt.BackColor = [System.Drawing.Color]::Transparent
-$heroArt.Image = $HeroArt.unknown
+$heroPic = Add-Control $hero "PictureBox" 18 22 52 52
+$heroPic.BackColor = [System.Drawing.Color]::Transparent
+$heroPic.Image = $HeroArt.unknown
 $lblProt = Add-Label $hero 84 20 ($CW - 100) 32 "Checking..." $fontTitle $White
 $lblProtDetail = Add-Label $hero 86 52 ($CW - 100) 36 "" $font $White
 
@@ -458,7 +480,7 @@ function Update-Ui {
     }
 
     $hero.BackColor = $Looks[$look].Color
-    $heroArt.Image = $HeroArt[$look]
+    $heroPic.Image = $HeroArt[$look]
     $lblProt.Text = $title
     $lblProtDetail.Text = $detail
     $btnToggle.Text = $toggle
@@ -759,8 +781,15 @@ $timer.Add_Tick({
 $script:VpnActionAt = [datetime]::MinValue
 $script:InDialog = $false
 $script:Exiting = $false
-if (-not $script:Settings.Password) { Show-Settings } else { Refresh-All -WithStats }
+# Opens the window when the app is started again (see "One copy only").
+$showTimer = New-Object System.Windows.Forms.Timer
+$showTimer.Interval = 300
+$showTimer.Add_Tick({ if (-not $script:InDialog -and $script:ShowSignal.WaitOne(0)) { Show-Main } })
+
+if (-not $script:Settings.Password) { Show-Settings }
+if ($Background) { Refresh-All -WithStats } else { Show-Main }
 $timer.Start()
+$showTimer.Start()
 $ctx = New-Object System.Windows.Forms.ApplicationContext
 [System.Windows.Forms.Application]::Run($ctx)
 $timer.Stop()

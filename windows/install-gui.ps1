@@ -40,11 +40,11 @@ Copy-Item (Join-Path $Source "*.ps1"), (Join-Path $Source "*.ico") $Target -Forc
 # locks the FierSec folder to Administrators, so allow reading this one.
 icacls $Target /grant "*S-1-5-32-545:(OI)(CI)RX" | Out-Null
 
-function New-Shortcut($path) {
+function New-Shortcut($path, [string]$extra = "") {
     $shell = New-Object -ComObject WScript.Shell
     $lnk = $shell.CreateShortcut($path)
     $lnk.TargetPath = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
-    $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Target\FierSec.ps1`""
+    $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Target\FierSec.ps1`"$extra"
     $lnk.WorkingDirectory = $Target
     $lnk.IconLocation = "$Target\fiersec.ico,0"
     $lnk.Description = "FierSec Genesis: blocking and VPN status"
@@ -57,7 +57,7 @@ Say "Added FierSec Genesis to the Start menu"
 if ($NoAutostart) {
     Remove-Item $Startup -ErrorAction SilentlyContinue
 } else {
-    New-Shortcut $Startup
+    New-Shortcut $Startup " -Background"
     Say "FierSec Genesis will start when you sign in"
 }
 
