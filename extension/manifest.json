@@ -1,0 +1,58 @@
+{
+  "manifest_version": 3,
+  "name": "FierSec Genesis",
+  "short_name": "FierSec",
+  "version": "0.1.21",
+  "description": "Companion to the FierSec Genesis app: blocks ads and trackers inside pages, hides empty ad slots and cookie banners, and explains blocked sites.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0CjQLfCwgT+wgMNNjpY162E2R73VWM9+9b5jxNXgMzJZrp/V/09uPu2Vltg92IH252+SDr/ysp2f//WH3b/WDmxnXSazZ0/4R1fXt7obetZYOUZIv727ELgDe0YGBg+Xc9UsvudPuv8xXsNCfg2BNBPgoJbHoN4wAsOieYrD46+r6yOChGkHVGEiUxFAI4BxIJHDbCqbhCk4I+12rfht68XPsPjJGt8I/uozjkI6NZkOTSw6C+86+X+Zp3PqQcDVJwjPUa+sJbfuZlR3RJB/lp1a41n5ZHeD6niy8AMyoT2ra2QdetbVfE5uLBcznpvmex0cgMIpSh8LgBBIccCU8wIDAQAB",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "FierSec Genesis",
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "declarativeNetRequest",
+    "activeTab",
+    "storage",
+    "nativeMessaging",
+    "webNavigation",
+    "downloads",
+    "notifications"
+  ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "fiersec_ads",
+        "enabled": true,
+        "path": "rules/ads.json"
+      }
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content/cosmetic.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ]
+}

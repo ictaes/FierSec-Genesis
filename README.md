@@ -110,6 +110,18 @@ It contains a threat and helps you clean up, but it can't promise the PC
 is clean. If Defender keeps finding things, back up your files and reset
 Windows.
 
+### Browser extension
+
+An extension for Opera, Chrome, Edge and Brave that adds what DNS blocking
+can't do from outside the page: blocks ad and tracker addresses on a
+site's own domain, hides empty ad spaces and cookie banners (accepting
+nothing), shows a clear warning page when FierSec blocks a dangerous site,
+and offers to check risky downloads with the file checker. Its popup shows
+FierSec's status and can pause blocking. It talks to the app without ever
+seeing the panel password. It's installed with the app; add it to your
+browser once with **Load unpacked**. See
+[docs/browser-extension.md](docs/browser-extension.md).
+
 ### Ask FierSec (optional add-on)
 
 A small AI assistant that runs **on your PC** and answers questions like
@@ -155,7 +167,7 @@ your DNS, browser and firewall settings back and removes AdGuard Home.
 
 The core blocking, app and installer run on Windows. Several newer
 features (the per-app firewall, security checkup, split tunneling and
-Liminary Attack Mode) have been checked for correctness but haven't been
+Liminary Attack Mode, the browser extension's link to the app) have been checked for correctness but haven't been
 tested on many real Windows setups yet. Please
 [open an issue](https://github.com/ictaes/FierSec-Genesis/issues) if
 something doesn't work.
@@ -211,6 +223,7 @@ AdGuard Home through its API. Everything that must persist lives in
 | --- | --- |
 | The FierSec app, in full | [docs/windows-gui.md](docs/windows-gui.md) |
 | Blocking, VPN and split tunneling on Windows | [docs/windows-local.md](docs/windows-local.md) |
+| Browser extension | [docs/browser-extension.md](docs/browser-extension.md) |
 | Ask FierSec add-on | [docs/assistant.md](docs/assistant.md) |
 | VPN server's AdGuard Home | [docs/adguard.md](docs/adguard.md) |
 | Connecting a PC to the VPN server | [docs/windows-client.md](docs/windows-client.md) |
@@ -227,6 +240,7 @@ click at a time.
 | `windows/` | Install, uninstall, watchdog and VPN scripts |
 | `windows/gui/` | The FierSec app and its features |
 | `windows/installer/` | NSIS installer (`build.sh` needs NSIS) |
+| `extension/` | Browser extension (Manifest V3, no build step) |
 | `assistant/` | Ask FierSec add-on and its installer |
 | `Dockerfile`, `rootfs/` | Optional VPN server container |
 
