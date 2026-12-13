@@ -75,6 +75,36 @@ Windows (UAC) prompt. If Tamper Protection or a work policy manages
 Defender, the app says so and you change it in Windows Security instead.
 It warns you if Defender's real-time protection gets turned off.
 
+## Weekly report
+
+Once a week FierSec pops up a notice with a short summary. Click it, or
+**Weekly report** in the window or the tray menu, to see:
+
+- **Ad and malware blocking:** how many lookups were blocked, split into
+  ads and trackers, malware and phishing, and adult sites, the most blocked
+  domains, and how long blocking was off, paused or on normal DNS
+- **Microsoft Defender:** threats found and whether they were dealt with,
+  scans that finished, last full scan, how fresh the virus definitions are,
+  and whether real-time protection is on
+- **VPN:** how long it was connected (and what share of the time), how
+  many times, and how often it dropped without you asking
+- **Fixed and alerts:** things FierSec fixed or noticed, like the blocking
+  service being restarted, a Defender protection turned on, or FierSec
+  being updated
+
+The drop-down at the top switches between the last 7 days up to now and
+the last 12 saved weekly reports.
+
+It all stays on your PC, in `%LOCALAPPDATA%\FierSec\report`. AdGuard Home
+only keeps 24 hours of stats, so the app saves its hourly numbers every
+10 minutes and adds them up. That means days when the PC was off or the
+app wasn't running are missing, and the report says so. Data older than
+35 days is deleted.
+
+For developers: other parts of the app can add to the report with
+`Add-ReportEvent "fixed" "..."` (or `"problem"`), or add a whole section
+with `Register-ReportSection`. See the top of `gui/report.ps1`.
+
 ## Updates
 
 When a new version is out, the app shows a notification and a green
