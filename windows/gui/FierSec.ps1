@@ -5,7 +5,8 @@
   disconnects the WireGuard VPN.
 
   Runs as your normal user. Actions that need Administrator rights (VPN on
-  or off, starting the blocking service) go through a UAC prompt.
+  or off, starting the blocking service, security checkup fixes) go through
+  a UAC prompt.
 
   Started by the shortcuts that install-gui.ps1 creates. To run it by hand:
     powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File .\FierSec.ps1
@@ -284,6 +285,10 @@ function Set-DarkTitleBar($f) {
     })
 }
 
+# ---------- Security checkup (checks in checkup.ps1, its window in checkup-ui.ps1) ----------
+. (Join-Path $PSScriptRoot "checkup.ps1")
+. (Join-Path $PSScriptRoot "checkup-ui.ps1")
+
 # ---------- Window ----------
 $W = 400            # client width; everything below is laid out at 100% scale
 $M = 16             # outer margin
@@ -409,8 +414,12 @@ foreach ($k in $DefSwitches.Keys) {
 $miDefHistory = $defMenu.Items.Add("Show threat history")
 $miDefOpen = $defMenu.Items.Add("Open Windows Security")
 
+# Security checkup card.
+$y = $y + 118 + 12
+$checkupCard = Add-CheckupCard $form $M $y $CW
+
 # Footer.
-$y = $y + 118 + 10
+$y = $y + $checkupCard.Height + 10
 $lnkSettings = Add-Link $form $M $y 64 20 "Settings"
 $lnkUpdate = Add-Link $form ($M + 70) $y 150 20 "Check for updates"
 $lblUpdated = Add-Label $form ($M + 224) $y ($CW - 224) 20 "" $fontSmall $C.Muted
@@ -442,6 +451,7 @@ $miWifi   = $menu.Items.Add("Wi-Fi login page won't load?")
 [void]$menu.Items.Add("-")
 $miVpn    = $menu.Items.Add("Connect VPN")
 $miScan   = $menu.Items.Add("Quick scan with Defender")
+$miCheckup = $menu.Items.Add("Security checkup...")
 $miCheck  = $menu.Items.Add("Check a file...")
 [void]$menu.Items.Add("-")
 $miPanel  = $menu.Items.Add("Open AdGuard Home panel")
@@ -1068,6 +1078,7 @@ $miDefUpdate.Add_Click({ Start-DefenderJob "update" })
 $miDefHistory.Add_Click({ Start-Process "windowsdefender://threathistory/" })
 $miDefOpen.Add_Click({ Start-Process "windowsdefender:" })
 $miScan.Add_Click({ Start-DefenderJob "quick" })
+$miCheckup.Add_Click({ Show-Checkup })
 $miDefCheck.Add_Click({ Open-FileCheck })
 $miCheck.Add_Click({ Open-FileCheck })
 # Drop a file on the window to check it.
@@ -1126,6 +1137,8 @@ $timer.Add_Tick({
     Refresh-All -WithStats:$withStats
     # Look for a new version shortly after start, then every 12 hours.
     if ($script:Tick % 14400 -eq 5) { Check-Updates }
+    # Security checkup shortly after start, then every 6 hours.
+    if ($script:Tick % 7200 -eq 8) { try { Invoke-Checkup -Background | Out-Null } catch { } }
     try { Invoke-ReportTick $script:Tick } catch { }
 })
 
