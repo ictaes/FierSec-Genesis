@@ -21,9 +21,45 @@ When you start it, FierSec:
   $([char]0x2022) Shows what's running and what starts with Windows, flags what looks suspicious, and lets you stop it or quarantine it.
   $([char]0x2022) Keeps checking every minute until you end it, and logs everything.
 
-Ending it puts your firewall, VPN and network back exactly as they were. Windows asks for permission once each way.
+Ending it brings your network and VPN back, but leaves anything that looks like malware's work switched off. Windows asks for permission once each way. Open About Liminary Attack Mode above for the details.
 
 $AttackHonestNote
+"@
+
+# The "About Liminary Attack Mode" panel at the top of the Overview tab.
+$AttackAbout = @"
+WHAT IT IS
+Liminary Attack Mode is for when malware is probably already on this PC. It doesn't stop malware getting in (FierSec's blocking and Windows Defender do that). It contains what's there, helps you find it and clean up, and then gives you your normal setup back.
+
+WHEN TO USE IT
+  $([char]0x2022) A program you don't recognise is running, or something new starts with Windows.
+  $([char]0x2022) Files are being renamed or encrypted, or a ransom note appeared.
+  $([char]0x2022) Strange pop-ups, a changed browser home page, or the PC is suddenly slow and busy.
+  $([char]0x2022) Your accounts send messages or emails you didn't send.
+  $([char]0x2022) Defender found something it couldn't remove.
+If you're just curious whether the PC is clean, run a Defender scan or FierSec's Security checkup instead.
+
+WHAT EACH STEP CHANGES
+1. Start. Click Start Liminary Attack Mode and approve one Windows prompt. FierSec first writes down your firewall and VPN settings.
+2. Isolate. Windows Firewall blocks all incoming connections, and all outgoing ones except Defender's updates, FierSec's DNS and getting a network address. The VPN disconnects so nothing slips around the firewall. Malware can't send your files out, take orders, or spread to other devices on your network. Your browser and other apps won't reach the internet until you end it.
+3. Protect files. Windows ransomware protection (Controlled folder access) turns on, so unknown programs can't change your Documents, Pictures and Desktop.
+4. Hunt. Defender updates and starts a full scan. The Programs and Startup tabs list what's running and what starts with Windows, and flag unsigned, new or odd entries. You can stop, quarantine or turn off what's flagged. Core Windows parts are protected and can't be touched.
+5. Check settings. The Settings check tab compares DNS, proxy, the hosts file, firewall rules and FierSec's DNS servers against FierSec's own setup, and shows anything malware may have changed so you can fix it.
+6. Watch. Every minute it checks for new programs, startup changes and anything undoing the isolation, and tells you. A quick scan runs every $AttackQuickScanHours hours. Everything is logged, and the Timeline tab shows it in order and can export it to a file.
+7. Escalate if needed. Offline scan restarts the PC and scans before Windows loads (it asks first). Emergency shutdown turns the PC off at once if files are being encrypted. The If it's bad tab has a step-by-step checklist, including changing passwords from another device and resetting Windows.
+
+HOW TO END IT
+Once the Full scan and the Offline scan both come back clean (or you've decided to reset Windows), click End Attack Mode at the top of this window and approve the Windows prompt. If the FierSec app won't open, use Start menu > End Liminary Attack Mode instead. That entry only exists while Attack Mode is on. Either way, the event goes into your weekly report.
+
+WHY ENDING IT IS SAFE EVEN IF MALWARE CHANGED THINGS
+Settings saved when Attack Mode started may already be the malware's work, so FierSec doesn't blindly put them back:
+  $([char]0x2022) The firewall is always left on, and never goes back to allowing all incoming connections, even if that's how it was before.
+  $([char]0x2022) Firewall rules that look suspicious, or that appeared while Attack Mode was on, stay off unless you choose Keep for them in Settings check.
+  $([char]0x2022) DNS, proxy and hosts file are checked against FierSec's own setup, not the saved copy, so a hijacked setting is fixed rather than restored.
+  $([char]0x2022) It asks whether to keep ransomware protection on (keeping it is a good idea). The VPN reconnects if it was on.
+
+WHAT IT CAN'T DO
+Attack Mode contains a threat and helps you clean up. It can't guarantee the PC is clean. Malware with Administrator rights can hide from or undo anything running on the same PC, FierSec included. It also can't undo damage already done: files already encrypted or sent out, or passwords already stolen. If Defender keeps finding things, or you're not sure, back up your own files and reset Windows (see If it's bad).
 "@
 
 $AttackChecklist = @"
@@ -117,6 +153,16 @@ function Show-AttackFile([string]$path) {
     if ($path -and (Test-Path -LiteralPath $path)) { Start-Process explorer.exe "/select,`"$path`"" }
 }
 
+# Opens or closes the About panel. Closed, only its header button shows.
+function Set-AttackAboutOpen([bool]$open) {
+    $ui = $script:AttackUi
+    $arrow = if ($open) { [char]0x25BE } else { [char]0x25B8 }
+    $ui.BtnAbout.Text = "$arrow  About Liminary Attack Mode"
+    $ui.AboutBody.Visible = $open
+    $ui.AboutPanel.Height = if ($open) { [Math]::Max(260, [int]($ui.AboutPanel.Parent.ClientSize.Height * 0.65)) } else { 34 }
+    if ($open) { $ui.AboutBody.SelectionStart = 0; $ui.AboutBody.ScrollToCaret() }
+}
+
 function Show-AttackWindow {
     $ui = $script:AttackUi
     if ($ui.Form -and -not $ui.Form.IsDisposed) { $ui.Form.Show(); $ui.Form.Activate(); Request-AttackScan; return }
@@ -168,6 +214,19 @@ function Show-AttackWindow {
     $ui.BtnQuick = Add-AttackBarButton $bar "Quick scan" 100
     $ui.BtnFull = Add-AttackBarButton $bar "Full scan" 100
     $ui.BtnHistory = Add-AttackBarButton $bar "Threat history" 120
+    $aboutPanel = New-Object System.Windows.Forms.Panel
+    $aboutPanel.Dock = "Top"; $aboutPanel.Height = 34; $aboutPanel.BackColor = $C.Bg
+    $aboutPanel.Padding = New-Object System.Windows.Forms.Padding 0, 0, 0, 6
+    $pOver.Controls.Add($aboutPanel)
+    $ui.AboutPanel = $aboutPanel
+    $ui.AboutBody = New-AttackTextBox $aboutPanel
+    $ui.AboutBody.Text = $AttackAbout -replace "(?<!\r)\n", "`r`n"
+    $ui.AboutBody.Visible = $false
+    $ui.BtnAbout = Add-Button $aboutPanel 0 0 300 28 ""
+    $ui.BtnAbout.Dock = "Top"
+    $ui.BtnAbout.TextAlign = "MiddleLeft"
+    $ui.BtnAbout.Font = $fontHead
+    Set-AttackAboutOpen $false
     $ui.Overview = New-AttackTextBox $pOver
 
     # Programs
@@ -288,6 +347,7 @@ function Show-AttackWindow {
     $ui.Sessions.Add_SelectedIndexChanged({ Fill-AttackTimeline })
     $ui.BtnExport.Add_Click({ Export-AttackTimelineUi })
     $ui.BtnLogDir.Add_Click({ Start-Process explorer.exe "`"$AttackDir`""; Start-Process explorer.exe "`"$(Split-Path $AttackEventsUser)`"" })
+    $ui.BtnAbout.Add_Click({ Set-AttackAboutOpen (-not $script:AttackUi.AboutBody.Visible) })
     $ui.BtnFix.Add_Click({ $x = Get-AttackSelected $script:AttackUi.Settings; if ($x) { Repair-AttackSettingUi $x } })
     $ui.BtnKeep.Add_Click({
         $x = Get-AttackSelected $script:AttackUi.Settings; if (-not $x) { return }
