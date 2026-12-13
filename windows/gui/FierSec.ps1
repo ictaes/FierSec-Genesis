@@ -65,6 +65,8 @@ $PauseMinutes = 5
 $PollSeconds  = 3
 $UpdateRepo   = "ictaes/FierSec-Genesis"   # new versions come from this repo's GitHub Releases
 $UninstallKey = "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\FierSecGenesis"
+# Optional add-on, downloaded separately (AskFierSec-Setup.exe). Its entries only show when it's installed.
+$AssistantScript = Join-Path $env:ProgramFiles "FierSec\Assistant\AskFierSec.ps1"
 
 # ---------- Settings (password encrypted for this Windows user with DPAPI) ----------
 function Load-Settings {
@@ -327,7 +329,10 @@ $bw = [int](($CW - 16) / 3)
 $btnToggle = Add-Button $form $M $y $bw 34 "Turn off"
 $btnPause  = Add-Button $form ($M + $bw + 8) $y $bw 34 "Pause  $([char]0x25BE)"
 $btnPanel  = Add-Button $form ($M + 2 * ($bw + 8)) $y $bw 34 "Open panel"
-$lnkWifi   = Add-Link $form $M ($y + 42) $CW 20 "Wi-Fi login page won't load?"
+$lnkWifi   = Add-Link $form $M ($y + 42) ($CW - 130) 20 "Wi-Fi login page won't load?"
+$lnkAsk    = Add-Link $form ($M + $CW - 126) ($y + 42) 126 20 "Ask FierSec"
+$lnkAsk.TextAlign = "TopRight"
+$lnkAsk.Visible = $false
 
 $pauseMenu = New-Object System.Windows.Forms.ContextMenuStrip
 $PauseChoices = [ordered]@{ "5 minutes" = 5; "30 minutes" = 30; "1 hour" = 60 }
@@ -374,6 +379,8 @@ for ($r = 0; $r -lt 5; $r++) {
     $count = Add-Label $stats ($CW - 92) $ry 76 18 "" $font $C.Muted
     $count.TextAlign = "TopRight"
     $TopRows += ,@($name, $count)
+    # With Ask FierSec installed, click a domain to ask why it was blocked.
+    $name.Add_Click({ param($s, $e) if ($script:HasAssistant -and $s.Text -match '^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$') { Open-Assistant "Why was $($s.Text) blocked?" } })
 }
 
 # VPN card.
@@ -445,6 +452,8 @@ $miStatus.Enabled = $false
 [void]$menu.Items.Add("-")
 $miOpen   = $menu.Items.Add("Open FierSec")
 $miOpen.Font = New-Object System.Drawing.Font($miOpen.Font, [System.Drawing.FontStyle]::Bold)
+$miAsk    = $menu.Items.Add("Ask FierSec...")
+$miAsk.Visible = $false
 $miReport = $menu.Items.Add("Weekly report")
 $miToggle = $menu.Items.Add("Turn blocking off")
 $miPause  = New-Object System.Windows.Forms.ToolStripMenuItem "Pause blocking"
@@ -983,6 +992,26 @@ function Do-WifiPause {
 
 function Open-Panel { Start-Process $script:Settings.Panel }
 
+# ---------- Ask FierSec add-on (optional) ----------
+$script:HasAssistant = $false
+$TopTip = New-Object System.Windows.Forms.ToolTip
+function Update-AssistantEntry {
+    $script:HasAssistant = Test-Path $AssistantScript
+    $lnkAsk.Visible = $script:HasAssistant
+    $miAsk.Visible = $script:HasAssistant
+    foreach ($row in $TopRows) {
+        $row[0].Cursor = if ($script:HasAssistant) { [System.Windows.Forms.Cursors]::Hand } else { [System.Windows.Forms.Cursors]::Default }
+        $TopTip.SetToolTip($row[0], $(if ($script:HasAssistant) { "Ask FierSec why this was blocked" } else { "" }))
+    }
+}
+function Open-Assistant([string]$question = "") {
+    if (-not (Test-Path $AssistantScript)) { Update-AssistantEntry; return }
+    $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", "`"$AssistantScript`"")
+    # Only plain text goes on the command line (the question is built here, from a checked domain).
+    if ($question -match '^[A-Za-z0-9 .?-]+$') { $argList += @("-Question", "`"$question`"") }
+    Start-Process -FilePath "powershell.exe" -ArgumentList $argList -WindowStyle Hidden
+}
+
 # The file checker is its own window (FierSec-FileCheck.ps1), the same one
 # Explorer's "Check with FierSec" opens. With no path it asks for a file.
 function Open-FileCheck([string]$path = "") {
@@ -1004,6 +1033,7 @@ function Show-Main {
     $form.Show()
     $form.WindowState = "Normal"
     $form.Activate()
+    Update-AssistantEntry
     Refresh-All -WithStats
 }
 
@@ -1110,6 +1140,8 @@ $lnkWifi.Add_LinkClicked({ Do-WifiPause })
 $miWifi.Add_Click({ Do-WifiPause })
 
 $miOpen.Add_Click({ Show-Main })
+$miAsk.Add_Click({ Open-Assistant })
+$lnkAsk.Add_LinkClicked({ Open-Assistant })
 $miReport.Add_Click({ Show-ReportWindow })
 $lnkReport.Add_LinkClicked({ Show-ReportWindow })
 $tray.Add_BalloonTipClicked({ if ($script:NotifyClick -eq "report") { Show-ReportWindow -Latest } else { Show-Main } })
@@ -1166,6 +1198,7 @@ $showTimer = New-Object System.Windows.Forms.Timer
 $showTimer.Interval = 300
 $showTimer.Add_Tick({ if (-not $script:InDialog -and $script:ShowSignal.WaitOne(0)) { Show-Main } })
 
+Update-AssistantEntry
 if (-not $script:Settings.Password) { Show-Settings }
 if ($Background) { Refresh-All -WithStats } else { Show-Main }
 Start-FirewallMonitor

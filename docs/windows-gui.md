@@ -234,6 +234,13 @@ Home, so the menu entry only appears on those. If it's turned off,
 FierSec offers to turn it on (a Windows prompt, then a restart). Windows
 runs one sandbox at a time.
 
+## Ask FierSec (optional add-on)
+
+If you install the separate **Ask FierSec** add-on, an **Ask FierSec**
+link appears in the window (next to the Wi-Fi link) and in the tray menu,
+and clicking a domain under *Most blocked* asks why it was blocked.
+Without the add-on none of this shows. See [assistant.md](assistant.md).
+
 ## VPN
 
 The app connects and disconnects the tunnel that `setup-vpn.ps1` made

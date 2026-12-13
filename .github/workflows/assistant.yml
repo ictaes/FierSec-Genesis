@@ -1,0 +1,70 @@
+name: Ask FierSec add-on
+
+# The optional Ask FierSec add-on has its own installer and its own
+# releases (tags assistant-vX.Y.Z), separate from the main FierSec installer.
+# Pull requests: check the script and build the installer.
+# Main: also publish a release when assistant/VERSION is new. Ask FierSec
+# checks these releases for updates. They're never marked "latest", so the
+# main app's update check keeps seeing FierSec releases only.
+
+on:
+  pull_request:
+    paths: ["assistant/**", ".github/workflows/assistant.yml"]
+  push:
+    branches: [main]
+    paths: ["assistant/**", ".github/workflows/assistant.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install NSIS
+        run: sudo apt-get update -q && sudo apt-get install -y -q nsis
+      - name: Check PowerShell scripts parse
+        shell: pwsh
+        run: |
+          $bad = 0
+          foreach ($f in Get-ChildItem assistant -Recurse -Filter *.ps1) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors)
+            foreach ($e in $errors) { Write-Host "$($f.Name): $e"; $bad++ }
+          }
+          if ($bad) { exit 1 }
+      - name: Check the model pin
+        run: |
+          # model.json's SHA-256 and size must match what Hugging Face serves.
+          url=$(jq -r .url assistant/model.json); sha=$(jq -r .sha256 assistant/model.json); size=$(jq -r .size assistant/model.json)
+          pointer=$(curl -fsSL --retry 3 "$(echo "$url" | sed 's#/resolve/#/raw/#')")
+          echo "$pointer"
+          echo "$pointer" | grep -q "oid sha256:$sha" || { echo "model.json sha256 doesn't match Hugging Face" >&2; exit 1; }
+          echo "$pointer" | grep -q "size $size" || { echo "model.json size doesn't match Hugging Face" >&2; exit 1; }
+      - name: Build installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "VERSION=$(cat assistant/VERSION)" >> "$GITHUB_ENV"
+          assistant/installer/build.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AskFierSec-Setup
+          path: assistant/installer/dist/
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="assistant-v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "$tag is already released. Bump assistant/VERSION to publish an update."
+            exit 0
+          fi
+          gh release create "$tag" \
+            assistant/installer/dist/AskFierSec-Setup.exe \
+            assistant/installer/dist/AskFierSec-Setup.exe.sha256 \
+            --latest=false --target "$GITHUB_SHA" --title "Ask FierSec add-on $VERSION" \
+            --notes "Optional add-on for FierSec Genesis (install FierSec first). Run AskFierSec-Setup.exe. It downloads its AI model (about 2.5 GB) the first time it opens, and updates itself from its own window."
