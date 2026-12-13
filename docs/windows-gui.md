@@ -1,21 +1,22 @@
-# FierSec tray app
+# FierSec app for Windows
 
 A small Windows app that lives in the system tray (the shield next to the
-clock). It shows, at a glance, whether you're protected:
+clock). Click the shield to open it; right-click for a quick menu. The
+window follows Windows light or dark mode.
 
 | Shield | Meaning |
 | --- | --- |
-| Green | Blocking is on |
-| Amber | Paused, or Windows is using normal DNS for a while (Wi-Fi login pause or failsafe) |
-| Red | Blocking is off, or the blocking service stopped |
-| Grey | Checking, or it needs your AdGuard Home password |
+| Green, tick | You're protected |
+| Amber, pause bars | Paused, or Windows is using normal DNS for a while (Wi-Fi login pause or failsafe) |
+| Red, cross | Blocking is off, or the blocking service stopped |
+| Grey, dash | Checking, or it needs your AdGuard Home password |
 
-From the tray menu or the window you can:
+From the window or the tray menu you can:
 
 - turn blocking off and on (it asks first before turning it off)
-- pause blocking for 5 minutes, for a site that breaks
-- see how many lookups were blocked in the last 24 hours, how many were
-  malware or phishing, and the most blocked domains
+- pause blocking for 5 minutes, 30 minutes or an hour
+- see blocked lookups, malware and phishing sites stopped, and total
+  lookups in the last 24 hours, plus the five most blocked domains
 - connect and disconnect the WireGuard VPN
 - open the AdGuard Home panel
 
@@ -24,20 +25,30 @@ pops up a warning.
 
 ## Install
 
-Run `install.ps1` first (see [windows-local.md](windows-local.md)). Then,
-in PowerShell as Administrator in the `windows` folder:
+**Easiest:** run `FierSecGenesis-Setup.exe`. It installs blocking and the
+app in one go, then shows your AdGuard Home password once (the app
+already knows it). It's listed in **Settings > Apps** for uninstalling.
+
+The installer isn't code-signed, so Windows SmartScreen may say "Windows
+protected your PC". Click **More info**, then **Run anyway**. Get the
+installer from the repo's **Actions** tab (latest *Windows installer* run,
+under *Artifacts*), or build it yourself with
+`windows/installer/build.sh` (needs NSIS).
+
+**By hand:** run `install.ps1` first (see [windows-local.md](windows-local.md)).
+Then, in PowerShell as Administrator in the `windows` folder:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install-gui.ps1
 ```
 
 It starts right away and every time you sign in. Add `-NoAutostart` if you
-only want it in the Start menu.
+only want it in the Start menu. The first time it opens, it asks for the
+AdGuard Home password that `install.ps1` printed.
 
-The first time it opens, it asks for the AdGuard Home password that
-`install.ps1` printed. It keeps it encrypted with your Windows account
-(DPAPI) in `%APPDATA%\FierSec\gui.json`, and only ever sends it to the
-panel on this PC.
+Either way the password is kept encrypted with your Windows account
+(DPAPI) in `%APPDATA%\FierSec\gui.json`, and only ever sent to the panel
+on this PC.
 
 ## VPN
 
@@ -65,6 +76,11 @@ back by itself. This is the same as `pause.ps1`.
 blocking, for a site that a blocklist breaks. It needs no UAC prompt.
 
 ## Uninstall
+
+Installed with the installer: remove **FierSec Genesis** in
+**Settings > Apps**. That removes everything and puts your DNS back.
+
+Installed by hand, to remove only the app:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\uninstall-gui.ps1

@@ -8,9 +8,10 @@ FierSec Genesis has two parts:
 1. **On your Windows PC** (`windows/`): AdGuard Home runs as a background
    service and Windows uses it for all DNS lookups. Ads, trackers, malware
    and phishing sites are blocked in every app, and DNS is encrypted.
-   See [docs/windows-local.md](docs/windows-local.md). A tray app shows
-   whether you're protected, pauses blocking and connects the VPN:
-   [docs/windows-gui.md](docs/windows-gui.md).
+   Install it with `FierSecGenesis-Setup.exe`, which also adds a tray app
+   that shows whether you're protected, pauses blocking and connects the
+   VPN: [docs/windows-gui.md](docs/windows-gui.md). Manual steps:
+   [docs/windows-local.md](docs/windows-local.md).
 2. **Optional VPN server** (the container in this folder): WireGuard and
    AdGuard Home in one container. Run it on a spare Linux machine at home,
    such as an old laptop, and connect your PC to it when you're on public

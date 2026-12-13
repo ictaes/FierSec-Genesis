@@ -1,0 +1,36 @@
+name: Windows installer
+
+on:
+  pull_request:
+    paths: ["windows/**", ".github/workflows/installer.yml"]
+  push:
+    branches: [main]
+    paths: ["windows/**", ".github/workflows/installer.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install NSIS
+        run: sudo apt-get update -q && sudo apt-get install -y -q nsis
+      - name: Check PowerShell scripts parse
+        shell: pwsh
+        run: |
+          $bad = 0
+          foreach ($f in Get-ChildItem windows -Recurse -Filter *.ps1) {
+            $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors)
+            foreach ($e in $errors) { Write-Host "$($f.Name): $e"; $bad++ }
+          }
+          if ($bad) { exit 1 }
+      - name: Build installer
+        run: windows/installer/build.sh "0.1.${{ github.run_number }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FierSecGenesis-Setup
+          path: windows/installer/dist/FierSecGenesis-Setup.exe

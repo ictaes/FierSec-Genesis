@@ -34,7 +34,7 @@ Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
 
 Say "Copying the app to $Target"
 New-Item -ItemType Directory -Path $Target -Force | Out-Null
-Copy-Item (Join-Path $Source "*.ps1") $Target -Force
+Copy-Item (Join-Path $Source "*.ps1"), (Join-Path $Source "*.ico") $Target -Force
 # Only Administrators can change these files (fiersec-admin.ps1 runs with
 # Administrator rights). Your account may read and run them. install.ps1
 # locks the FierSec folder to Administrators, so allow reading this one.
@@ -46,7 +46,7 @@ function New-Shortcut($path) {
     $lnk.TargetPath = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
     $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Target\FierSec.ps1`""
     $lnk.WorkingDirectory = $Target
-    $lnk.IconLocation = Join-Path $env:SystemRoot "System32\imageres.dll,-1028"
+    $lnk.IconLocation = "$Target\fiersec.ico,0"
     $lnk.Description = "FierSec Genesis: blocking and VPN status"
     $lnk.WindowStyle = 7   # minimized, so no console window flashes up
     $lnk.Save()

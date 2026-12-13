@@ -18,6 +18,16 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
+# Sharp text on high-DPI screens, and a dark title bar in dark mode.
+try {
+    Add-Type -Namespace "" -Name FierSecNative -MemberDefinition @"
+[System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+[System.Runtime.InteropServices.DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(System.IntPtr hwnd, int attr, ref int value, int size);
+public static void DarkTitleBar(System.IntPtr hwnd) { int on = 1; DwmSetWindowAttribute(hwnd, 20, ref on, 4); }
+"@
+    [void][FierSecNative]::SetProcessDPIAware()
+} catch { }
+
 # ---------- One copy only ----------
 $createdNew = $false
 $script:Mutex = New-Object System.Threading.Mutex($true, "Local\FierSecGenesisTray", [ref]$createdNew)
@@ -100,43 +110,71 @@ function Invoke-Admin([string]$Action, [string]$Tunnel = "") {
     }
 }
 
-# ---------- Icons (drawn here, so there are no image files to ship) ----------
-function New-ShieldIcon([System.Drawing.Color]$color) {
-    $bmp = New-Object System.Drawing.Bitmap 32, 32
+
+# ---------- Theme: follows Windows light or dark mode ----------
+$script:Dark = $false
+try {
+    $v = Get-ItemPropertyValue "HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize" "AppsUseLightTheme" -ErrorAction Stop
+    $script:Dark = ($v -eq 0)
+} catch { }
+
+function Rgb([int]$r, [int]$g, [int]$b) { return [System.Drawing.Color]::FromArgb($r, $g, $b) }
+$Green = Rgb 22 163 74
+$Amber = Rgb 217 119 6
+$Red   = Rgb 220 38 38
+$Grey  = Rgb 107 114 128
+$Blue  = Rgb 37 99 235
+$White = [System.Drawing.Color]::White
+if ($script:Dark) {
+    $C = @{ Bg = (Rgb 17 19 24); Card = (Rgb 28 31 38); Text = (Rgb 243 244 246); Muted = (Rgb 156 163 175); Border = (Rgb 42 46 55); Track = (Rgb 42 46 55); Hover = (Rgb 38 42 51) }
+} else {
+    $C = @{ Bg = (Rgb 243 244 246); Card = $White; Text = (Rgb 17 24 39); Muted = (Rgb 107 114 128); Border = (Rgb 229 231 235); Track = (Rgb 229 231 235); Hover = (Rgb 243 244 246) }
+}
+
+# ---------- Shield artwork (drawn here, so there are no image files to ship) ----------
+# The mark inside differs by state (tick, pause bars, cross, dash), so the
+# state is clear without relying on colour alone.
+function New-ShieldBitmap([int]$size, [System.Drawing.Color]$fill, [System.Drawing.Color]$ink, [string]$mark) {
+    $bmp = New-Object System.Drawing.Bitmap $size, $size
     $g = [System.Drawing.Graphics]::FromImage($bmp)
     $g.SmoothingMode = "AntiAlias"
-    $pts = [System.Drawing.Point[]]@(
-        (New-Object System.Drawing.Point 16, 1), (New-Object System.Drawing.Point 29, 6),
-        (New-Object System.Drawing.Point 28, 17), (New-Object System.Drawing.Point 16, 31),
-        (New-Object System.Drawing.Point 4, 17), (New-Object System.Drawing.Point 3, 6))
-    $g.FillPolygon((New-Object System.Drawing.SolidBrush $color), $pts)
-    $pen = New-Object System.Drawing.Pen ([System.Drawing.Color]::White), 3
-    $g.DrawLines($pen, [System.Drawing.Point[]]@(
-        (New-Object System.Drawing.Point 10, 16), (New-Object System.Drawing.Point 14, 21),
-        (New-Object System.Drawing.Point 22, 11)))
+    $s = $size / 32.0
+    function P([double]$x, [double]$y) { New-Object System.Drawing.PointF ([float]($x * $s)), ([float]($y * $s)) }
+    $g.FillPolygon((New-Object System.Drawing.SolidBrush $fill), [System.Drawing.PointF[]]@(
+        (P 16 1), (P 29 5.5), (P 28 17), (P 16 31), (P 4 17), (P 3 5.5)))
+    $pen = New-Object System.Drawing.Pen $ink, ([float](3 * $s))
+    $pen.StartCap = "Round"; $pen.EndCap = "Round"; $pen.LineJoin = "Round"
+    switch ($mark) {
+        "tick"  { $g.DrawLines($pen, [System.Drawing.PointF[]]@((P 10.5 16), (P 14.5 20.5), (P 21.5 11.5))) }
+        "pause" { $g.DrawLine($pen, (P 13 11), (P 13 21)); $g.DrawLine($pen, (P 19 11), (P 19 21)) }
+        "cross" { $g.DrawLine($pen, (P 11.5 11.5), (P 20.5 20.5)); $g.DrawLine($pen, (P 20.5 11.5), (P 11.5 20.5)) }
+        default { $g.DrawLine($pen, (P 11.5 16), (P 20.5 16)) }
+    }
     $g.Dispose()
-    return [System.Drawing.Icon]::FromHandle($bmp.GetHicon())
+    return $bmp
 }
-$Green  = [System.Drawing.Color]::FromArgb(22, 163, 74)
-$Amber  = [System.Drawing.Color]::FromArgb(217, 119, 6)
-$Red    = [System.Drawing.Color]::FromArgb(220, 38, 38)
-$Grey   = [System.Drawing.Color]::FromArgb(107, 114, 128)
-$Icons = @{ on = (New-ShieldIcon $Green); paused = (New-ShieldIcon $Amber); off = (New-ShieldIcon $Red); unknown = (New-ShieldIcon $Grey) }
+$Looks = @{
+    on      = @{ Color = $Green; Mark = "tick" }
+    paused  = @{ Color = $Amber; Mark = "pause" }
+    off     = @{ Color = $Red;   Mark = "cross" }
+    unknown = @{ Color = $Grey;  Mark = "dash" }
+}
+$Icons = @{}; $HeroArt = @{}
+foreach ($k in $Looks.Keys) {
+    $Icons[$k]   = [System.Drawing.Icon]::FromHandle((New-ShieldBitmap 32 $Looks[$k].Color $White $Looks[$k].Mark).GetHicon())
+    $HeroArt[$k] = New-ShieldBitmap 52 $White $Looks[$k].Color $Looks[$k].Mark
+}
 
-# ---------- Window ----------
-$font     = New-Object System.Drawing.Font("Segoe UI", 9)
-$fontBig  = New-Object System.Drawing.Font("Segoe UI Semibold", 13)
-$fontHead = New-Object System.Drawing.Font("Segoe UI Semibold", 10)
-
-$form = New-Object System.Windows.Forms.Form
-$form.Text = $AppName
-$form.Icon = $Icons.unknown
-$form.Font = $font
-$form.FormBorderStyle = "FixedSingle"
-$form.MaximizeBox = $false
-$form.StartPosition = "CenterScreen"
-$form.ClientSize = New-Object System.Drawing.Size 380, 490
-$form.BackColor = [System.Drawing.Color]::White
+# ---------- Building blocks ----------
+$FontFace = "Segoe UI"
+function New-Font([float]$size, [string]$style = "Regular", [string]$face = $FontFace) {
+    return New-Object System.Drawing.Font($face, $size, [System.Drawing.FontStyle]$style)
+}
+$font      = New-Font 9
+$fontSmall = New-Font 8.25
+$fontTitle = New-Font 15 "Regular" "Segoe UI Semibold"
+$fontNum   = New-Font 16 "Regular" "Segoe UI Semibold"
+$fontHead  = New-Font 10.5 "Regular" "Segoe UI Semibold"
 
 function Add-Control($parent, $type, [int]$x, [int]$y, [int]$w, [int]$h, [string]$text = "") {
     $c = New-Object "System.Windows.Forms.$type"
@@ -147,47 +185,171 @@ function Add-Control($parent, $type, [int]$x, [int]$y, [int]$w, [int]$h, [string
     return $c
 }
 
-# Protection
-$grpProt = Add-Control $form "GroupBox" 12 10 356 142 "Ad and malware blocking"
-$grpProt.Font = $fontHead
-$lblProt = Add-Control $grpProt "Label" 14 26 330 28 "Checking..."
-$lblProt.Font = $fontBig
-$lblProtDetail = Add-Control $grpProt "Label" 14 54 330 20 ""
-$lblProtDetail.Font = $font
-$btnToggle = Add-Control $grpProt "Button" 14 80 105 28 "Turn off"
-$btnPause  = Add-Control $grpProt "Button" 125 80 105 28 "Pause $PauseMinutes min"
-$btnPanel  = Add-Control $grpProt "Button" 236 80 105 28 "Open panel"
-foreach ($b in $btnToggle, $btnPause, $btnPanel) { $b.Font = $font }
-$lnkWifi = Add-Control $grpProt "LinkLabel" 14 116 330 20 "Wi-Fi login page won't load? Use normal DNS for $PauseMinutes min"
-$lnkWifi.Font = $font
+function Add-Label($parent, [int]$x, [int]$y, [int]$w, [int]$h, [string]$text, $fnt = $font, $color = $C.Text) {
+    $l = Add-Control $parent "Label" $x $y $w $h $text
+    $l.Font = $fnt; $l.ForeColor = $color; $l.BackColor = [System.Drawing.Color]::Transparent
+    $l.AutoEllipsis = $true
+    return $l
+}
 
-# Stats
-$grpStats = Add-Control $form "GroupBox" 12 160 356 190 "Blocked"
-$grpStats.Font = $fontHead
-$lblStats = Add-Control $grpStats "Label" 14 24 330 54 ""
-$lblStats.Font = $font
-$lblTop = Add-Control $grpStats "Label" 14 80 330 18 "Most blocked:"
-$lblTop.Font = $font
-$lstTop = Add-Control $grpStats "ListBox" 14 100 328 80
-$lstTop.Font = $font
-$lstTop.BorderStyle = "None"
-$lstTop.SelectionMode = "None"
+# A white or dark card with a 1px border.
+function Add-Card($parent, [int]$x, [int]$y, [int]$w, [int]$h) {
+    $p = Add-Control $parent "Panel" $x $y $w $h
+    $p.BackColor = $C.Card
+    $p.Add_Paint({
+        param($s, $e)
+        $pen = New-Object System.Drawing.Pen $C.Border
+        $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1)
+        $pen.Dispose()
+    })
+    return $p
+}
 
-# VPN
-$grpVpn = Add-Control $form "GroupBox" 12 358 356 92 "VPN"
-$grpVpn.Font = $fontHead
-$lblVpn = Add-Control $grpVpn "Label" 14 24 330 24 "Checking..."
-$lblVpn.Font = $fontBig
-$btnVpn = Add-Control $grpVpn "Button" 14 54 105 28 "Connect"
-$btnVpn.Font = $font
-$lblTunnel = Add-Control $grpVpn "Label" 128 60 214 20 ""
-$lblTunnel.Font = $font
-$lblTunnel.ForeColor = $Grey
+# Flat button. Primary = filled with the accent colour; otherwise outlined.
+function Add-Button($parent, [int]$x, [int]$y, [int]$w, [int]$h, [string]$text, [bool]$primary = $false) {
+    $b = Add-Control $parent "Button" $x $y $w $h $text
+    $b.FlatStyle = "Flat"
+    $b.Font = $font
+    $b.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $b.UseVisualStyleBackColor = $false
+    Set-ButtonStyle $b $primary $Blue
+    return $b
+}
+function Set-ButtonStyle($b, [bool]$primary, [System.Drawing.Color]$accent) {
+    if ($primary) {
+        $b.BackColor = $accent; $b.ForeColor = $White
+        $b.FlatAppearance.BorderColor = $accent
+        $b.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb([Math]::Max(0, $accent.R - 20), [Math]::Max(0, $accent.G - 20), [Math]::Max(0, $accent.B - 20))
+    } else {
+        $b.BackColor = $C.Card; $b.ForeColor = $C.Text
+        $b.FlatAppearance.BorderColor = $C.Border
+        $b.FlatAppearance.MouseOverBackColor = $C.Hover
+    }
+    $b.FlatAppearance.MouseDownBackColor = $b.FlatAppearance.MouseOverBackColor
+}
 
-$lnkSettings = Add-Control $form "LinkLabel" 12 462 120 20 "Settings"
-$lblUpdated = Add-Control $form "Label" 160 462 208 20 ""
+function Add-Link($parent, [int]$x, [int]$y, [int]$w, [int]$h, [string]$text) {
+    $l = Add-Control $parent "LinkLabel" $x $y $w $h $text
+    $l.Font = $font
+    $l.LinkBehavior = "HoverUnderline"
+    $l.LinkColor = if ($script:Dark) { Rgb 96 165 250 } else { $Blue }
+    $l.ActiveLinkColor = $l.LinkColor
+    $l.BackColor = [System.Drawing.Color]::Transparent
+    return $l
+}
+
+# A small round dot, for the VPN state.
+function Add-Dot($parent, [int]$x, [int]$y) {
+    $d = Add-Control $parent "Panel" $x $y 12 12
+    $d.BackColor = $parent.BackColor
+    $d.Tag = $Grey
+    $d.Add_Paint({
+        param($s, $e)
+        $e.Graphics.SmoothingMode = "AntiAlias"
+        $e.Graphics.FillEllipse((New-Object System.Drawing.SolidBrush $s.Tag), 1, 1, $s.Width - 3, $s.Height - 3)
+    })
+    return $d
+}
+
+function Set-DarkTitleBar($f) {
+    if (-not $script:Dark) { return }
+    $f.Add_HandleCreated({
+        param($s, $e)
+        try { [FierSecNative]::DarkTitleBar($s.Handle) } catch { }
+    })
+}
+
+# ---------- Window ----------
+$W = 400            # client width; everything below is laid out at 100% scale
+$M = 16             # outer margin
+$CW = $W - 2 * $M   # card width
+
+$form = New-Object System.Windows.Forms.Form
+$form.AutoScaleDimensions = New-Object System.Drawing.SizeF 96, 96
+$form.AutoScaleMode = "Dpi"
+$form.Text = $AppName
+$form.Icon = $Icons.unknown
+$form.Font = $font
+$form.FormBorderStyle = "FixedSingle"
+$form.MaximizeBox = $false
+$form.StartPosition = "Manual"
+$form.ClientSize = New-Object System.Drawing.Size $W, 604
+$form.BackColor = $C.Bg
+$form.ForeColor = $C.Text
+$form.ShowInTaskbar = $true
+Set-DarkTitleBar $form
+
+# Status card: big coloured banner that says, in words, whether you're safe.
+$hero = Add-Control $form "Panel" $M $M $CW 96
+$hero.BackColor = $Grey
+$heroArt = Add-Control $hero "PictureBox" 18 22 52 52
+$heroArt.BackColor = [System.Drawing.Color]::Transparent
+$heroArt.Image = $HeroArt.unknown
+$lblProt = Add-Label $hero 84 20 ($CW - 100) 32 "Checking..." $fontTitle $White
+$lblProtDetail = Add-Label $hero 86 52 ($CW - 100) 36 "" $font $White
+
+# Actions under the status card.
+$y = $M + 96 + 10
+$bw = [int](($CW - 16) / 3)
+$btnToggle = Add-Button $form $M $y $bw 34 "Turn off"
+$btnPause  = Add-Button $form ($M + $bw + 8) $y $bw 34 "Pause  $([char]0x25BE)"
+$btnPanel  = Add-Button $form ($M + 2 * ($bw + 8)) $y $bw 34 "Open panel"
+$lnkWifi   = Add-Link $form $M ($y + 42) $CW 20 "Wi-Fi login page won't load?"
+
+$pauseMenu = New-Object System.Windows.Forms.ContextMenuStrip
+$PauseChoices = [ordered]@{ "5 minutes" = 5; "30 minutes" = 30; "1 hour" = 60 }
+foreach ($label in $PauseChoices.Keys) {
+    $item = $pauseMenu.Items.Add("Pause for $label")
+    $item.Tag = $PauseChoices[$label]
+    $item.Add_Click({ param($s, $e) Set-Protection $false ([int]$s.Tag) })
+}
+
+# Stats card.
+$y = $y + 72
+$stats = Add-Card $form $M $y $CW 254
+$lblPeriod = Add-Label $stats 16 12 ($CW - 32) 20 "LAST 24 HOURS" $fontSmall $C.Muted
+$tileW = [int](($CW - 32) / 3)
+$Tiles = @{}
+$i = 0
+foreach ($t in @(
+    @{ k = "blocked"; l = "Blocked" },
+    @{ k = "threats"; l = "Threats stopped" },
+    @{ k = "total";   l = "Lookups" })) {
+    $x = 16 + $i * $tileW
+    $Tiles[$t.k] = Add-Label $stats $x 32 ($tileW - 4) 32 "-" $fontNum $C.Text
+    [void](Add-Label $stats ($x + 2) 64 ($tileW - 4) 18 $t.l $fontSmall $C.Muted)
+    $i++
+}
+$barTrack = Add-Control $stats "Panel" 16 92 ($CW - 32) 6
+$barTrack.BackColor = $C.Track
+$barFill = Add-Control $barTrack "Panel" 0 0 0 6
+$barFill.BackColor = $Green
+$lblPct = Add-Label $stats 16 102 ($CW - 32) 18 "" $fontSmall $C.Muted
+
+[void](Add-Label $stats 16 130 ($CW - 32) 20 "Most blocked" $fontHead $C.Text)
+$TopRows = @()
+for ($r = 0; $r -lt 5; $r++) {
+    $ry = 154 + $r * 19
+    $name  = Add-Label $stats 16 $ry ($CW - 110) 18 "" $font $C.Text
+    $count = Add-Label $stats ($CW - 92) $ry 76 18 "" $font $C.Muted
+    $count.TextAlign = "TopRight"
+    $TopRows += ,@($name, $count)
+}
+
+# VPN card.
+$y = $y + 254 + 12
+$vpn = Add-Card $form $M $y $CW 76
+$dotVpn = Add-Dot $vpn 16 21
+$lblVpn = Add-Label $vpn 34 14 180 24 "VPN" $fontHead $C.Text
+$lblTunnel = Add-Label $vpn 34 40 200 20 "" $fontSmall $C.Muted
+$btnVpn = Add-Button $vpn ($CW - 132) 21 116 34 "Connect" $true
+
+# Footer.
+$y = $y + 76 + 10
+$lnkSettings = Add-Link $form $M $y 80 20 "Settings"
+$lblUpdated = Add-Label $form ($M + 90) $y ($CW - 90) 20 "" $fontSmall $C.Muted
 $lblUpdated.TextAlign = "MiddleRight"
-$lblUpdated.ForeColor = $Grey
+$form.ClientSize = New-Object System.Drawing.Size $W, ($y + 20 + $M)
 
 # ---------- Tray ----------
 $tray = New-Object System.Windows.Forms.NotifyIcon
@@ -196,12 +358,21 @@ $tray.Text = $AppName
 $tray.Visible = $true
 
 $menu = New-Object System.Windows.Forms.ContextMenuStrip
+$miStatus = $menu.Items.Add("Checking...")
+$miStatus.Enabled = $false
+[void]$menu.Items.Add("-")
 $miOpen   = $menu.Items.Add("Open FierSec")
 $miOpen.Font = New-Object System.Drawing.Font($miOpen.Font, [System.Drawing.FontStyle]::Bold)
-[void]$menu.Items.Add("-")
 $miToggle = $menu.Items.Add("Turn blocking off")
-$miPause  = $menu.Items.Add("Pause blocking for $PauseMinutes minutes")
-$miWifi   = $menu.Items.Add("Wi-Fi login page: normal DNS for $PauseMinutes minutes")
+$miPause  = New-Object System.Windows.Forms.ToolStripMenuItem "Pause blocking"
+foreach ($label in $PauseChoices.Keys) {
+    $item = $miPause.DropDownItems.Add($label)
+    $item.Tag = $PauseChoices[$label]
+    $item.Add_Click({ param($s, $e) Set-Protection $false ([int]$s.Tag) })
+}
+[void]$menu.Items.Add($miPause)
+$miWifi   = $menu.Items.Add("Wi-Fi login page won't load?")
+[void]$menu.Items.Add("-")
 $miVpn    = $menu.Items.Add("Connect VPN")
 [void]$menu.Items.Add("-")
 $miPanel  = $menu.Items.Add("Open AdGuard Home panel")
@@ -234,74 +405,92 @@ function Test-DnsRouted {
     return $true
 }
 
-function Format-Count([long]$n) { return $n.ToString("N0") }
+function Format-Count([long]$n) {
+    if ($n -ge 1000000) { return ($n / 1000000.0).ToString("0.#") + "M" }
+    if ($n -ge 10000)   { return ($n / 1000.0).ToString("0.#") + "k" }
+    return $n.ToString("N0")
+}
+
+function Format-Left([long]$ms) {
+    $t = [TimeSpan]::FromMilliseconds($ms)
+    if ($t.TotalHours -ge 1) { return "{0}:{1:00}:{2:00}" -f [int][Math]::Floor($t.TotalHours), $t.Minutes, $t.Seconds }
+    return "{0}:{1:00}" -f [int][Math]::Floor($t.TotalMinutes), $t.Seconds
+}
 
 function Update-Ui {
     $st = $script:State
+    $toggle = "Turn off"; $toggleOn = $true; $pause = $false
 
-    # Protection
     switch ($st.agh) {
         "down" {
-            $lblProt.Text = "Not running"; $lblProt.ForeColor = $Red
-            $lblProtDetail.Text = "The blocking service is stopped. Click Start to turn it back on."
-            $btnToggle.Text = "Start"; $btnToggle.Enabled = $true; $btnPause.Enabled = $false
-            $icon = "off"; $tip = "FierSec: blocking NOT running"
+            $look = "off"; $title = "Not protected"
+            $detail = "The blocking service stopped. Click Start to run it again."
+            $toggle = "Start"; $tip = "FierSec: blocking NOT running"; $short = "Not protected: service stopped"
         }
         "auth" {
-            $lblProt.Text = "Sign-in needed"; $lblProt.ForeColor = $Amber
-            $lblProtDetail.Text = "Open Settings and enter the AdGuard Home password."
-            $btnToggle.Text = "Settings"; $btnToggle.Enabled = $true; $btnPause.Enabled = $false
-            $icon = "unknown"; $tip = "FierSec: sign-in needed"
+            $look = "unknown"; $title = "Sign in needed"
+            $detail = "Enter the AdGuard Home password in Settings."
+            $toggle = "Settings"; $tip = "FierSec: sign in needed"; $short = "Sign in needed"
         }
         "ok" {
             if ($st.protection -and -not $st.dnsRouted) {
-                $lblProt.Text = "Not in use"; $lblProt.ForeColor = $Amber
-                $lblProtDetail.Text = "Windows is using normal DNS (Wi-Fi login pause or failsafe)."
-                $btnToggle.Text = "Turn off"; $btnPause.Enabled = $true
-                $icon = "paused"; $tip = "FierSec: not in use right now"
+                $look = "paused"; $title = "Using normal DNS"
+                $detail = "For a Wi-Fi login page, or as a failsafe. FierSec comes back by itself."
+                $pause = $true; $tip = "FierSec: normal DNS for now"; $short = "Using normal DNS for now"
             } elseif ($st.protection) {
-                $lblProt.Text = "On"; $lblProt.ForeColor = $Green
-                $lblProtDetail.Text = "Ads, trackers, malware and phishing are blocked."
-                $btnToggle.Text = "Turn off"; $btnPause.Enabled = $true
-                $icon = "on"; $tip = "FierSec: protected"
+                $look = "on"; $title = "You're protected"
+                $detail = "Ads, trackers, malware and phishing are blocked."
+                $pause = $true; $tip = "FierSec: protected"; $short = "Protected"
             } elseif ($st.pausedMs -gt 0) {
-                $left = [TimeSpan]::FromMilliseconds($st.pausedMs)
-                $lblProt.Text = "Paused"; $lblProt.ForeColor = $Amber
-                $lblProtDetail.Text = "Back on automatically in {0}:{1:00}." -f [int][Math]::Floor($left.TotalMinutes), $left.Seconds
-                $btnToggle.Text = "Turn on"; $btnPause.Enabled = $false
-                $icon = "paused"; $tip = "FierSec: paused"
+                $look = "paused"; $title = "Paused"
+                $detail = "Blocking comes back on in $(Format-Left $st.pausedMs)."
+                $toggle = "Resume"; $tip = "FierSec: paused"; $short = "Paused, back in $(Format-Left $st.pausedMs)"
             } else {
-                $lblProt.Text = "Off"; $lblProt.ForeColor = $Red
-                $lblProtDetail.Text = "Nothing is being blocked."
-                $btnToggle.Text = "Turn on"; $btnPause.Enabled = $false
-                $icon = "off"; $tip = "FierSec: blocking OFF"
+                $look = "off"; $title = "Blocking is off"
+                $detail = "Nothing is being blocked until you turn it back on."
+                $toggle = "Turn on"; $tip = "FierSec: blocking OFF"; $short = "Blocking is off"
             }
-            $btnToggle.Enabled = $true
         }
         default {
-            $lblProt.Text = "Checking..."; $lblProt.ForeColor = $Grey
-            $icon = "unknown"; $tip = $AppName
+            $look = "unknown"; $title = "Checking..."; $detail = ""
+            $toggleOn = $false; $tip = $AppName; $short = "Checking..."
         }
     }
-    $miToggle.Text = if ($st.agh -eq "ok" -and -not $st.protection) { "Turn blocking on" } elseif ($st.agh -eq "down") { "Start blocking service" } else { "Turn blocking off" }
-    $miToggle.Enabled = $st.agh -in "ok", "down"
-    $miPause.Enabled = $btnPause.Enabled -and $st.agh -eq "ok"
+
+    $hero.BackColor = $Looks[$look].Color
+    $heroArt.Image = $HeroArt[$look]
+    $lblProt.Text = $title
+    $lblProtDetail.Text = $detail
+    $btnToggle.Text = $toggle
+    $btnToggle.Enabled = $toggleOn
+    # "Turn on", "Resume" and "Start" are what you want next, so make them stand out.
+    Set-ButtonStyle $btnToggle ($toggle -in "Turn on", "Resume", "Start") $Green
+    $btnPause.Enabled = $pause
+
+    $miToggle.Text = switch ($toggle) { "Start" { "Start blocking service" } "Settings" { "Settings..." } "Turn off" { "Turn blocking off" } default { "Turn blocking on" } }
+    $miToggle.Enabled = $toggleOn
+    $miPause.Enabled = $pause
 
     # VPN
     switch ($st.vpn) {
-        "on"            { $lblVpn.Text = "Connected";      $lblVpn.ForeColor = $Green; $btnVpn.Text = "Disconnect" }
-        "connecting"    { $lblVpn.Text = "Connecting...";  $lblVpn.ForeColor = $Amber; $btnVpn.Text = "Disconnect" }
-        "disconnecting" { $lblVpn.Text = "Disconnecting..."; $lblVpn.ForeColor = $Amber; $btnVpn.Text = "Connect" }
-        default         { $lblVpn.Text = "Not connected";  $lblVpn.ForeColor = $Grey;  $btnVpn.Text = "Connect" }
+        "on"            { $vText = "VPN connected";     $dot = $Green; $vBtn = "Disconnect" }
+        "connecting"    { $vText = "VPN connecting..."; $dot = $Amber; $vBtn = "Disconnect" }
+        "disconnecting" { $vText = "VPN disconnecting..."; $dot = $Amber; $vBtn = "Connect" }
+        default         { $vText = "VPN off";           $dot = $Grey;  $vBtn = "Connect" }
     }
+    $lblVpn.Text = $vText
+    $dotVpn.Tag = $dot; $dotVpn.Invalidate()
     $lblTunnel.Text = "Tunnel: $($script:Settings.Tunnel)"
-    $miVpn.Text = if ($st.vpn -in "on", "connecting") { "Disconnect VPN" } else { "Connect VPN" }
-    if ($st.vpn -eq "on") { $tip += ", VPN on" }
+    $btnVpn.Text = $vBtn
+    Set-ButtonStyle $btnVpn ($vBtn -eq "Connect") $Blue
+    $miVpn.Text = if ($vBtn -eq "Disconnect") { "Disconnect VPN" } else { "Connect VPN" }
+    if ($st.vpn -eq "on") { $tip += ", VPN on"; $short += "  $([char]0x00B7)  VPN on" } else { $short += "  $([char]0x00B7)  VPN off" }
 
-    $form.Icon = $Icons[$icon]
-    $tray.Icon = $Icons[$icon]
+    $miStatus.Text = $short
+    $form.Icon = $Icons[$look]
+    $tray.Icon = $Icons[$look]
     $tray.Text = $tip.Substring(0, [Math]::Min(63, $tip.Length))   # tray tooltip limit
-    $lblUpdated.Text = "Updated " + (Get-Date).ToString("HH:mm:ss")
+    $lblUpdated.Text = "Updated " + (Get-Date).ToString("t")
 }
 
 function Update-Stats {
@@ -309,18 +498,33 @@ function Update-Stats {
         $s = Invoke-Agh GET "stats"
         $blocked = [long]$s.num_blocked_filtering + [long]$s.num_replaced_safebrowsing + [long]$s.num_replaced_parental
         $total = [long]$s.num_dns_queries
-        $pct = if ($total -gt 0) { [Math]::Round(100.0 * $blocked / $total, 1) } else { 0 }
-        $period = if ($s.time_units -eq "days") { "in the stats period" } else { "in the last 24 hours" }
-        $lblStats.Text = "{0} of {1} lookups blocked ({2}%) {3}.`n{4} malware or phishing sites stopped." -f `
-            (Format-Count $blocked), (Format-Count $total), $pct, $period, (Format-Count $s.num_replaced_safebrowsing)
-        $lstTop.BeginUpdate(); $lstTop.Items.Clear()
-        foreach ($entry in @($s.top_blocked_domains | Select-Object -First 5)) {
-            foreach ($p in $entry.PSObject.Properties) { [void]$lstTop.Items.Add(("{0}  ({1})" -f $p.Name, (Format-Count $p.Value))) }
+        $pct = if ($total -gt 0) { 100.0 * $blocked / $total } else { 0 }
+        $lblPeriod.Text = if ($s.time_units -eq "days") { "STATS PERIOD" } else { "LAST 24 HOURS" }
+        $Tiles.blocked.Text = Format-Count $blocked
+        $Tiles.threats.Text = Format-Count $s.num_replaced_safebrowsing
+        $Tiles.threats.ForeColor = if ([long]$s.num_replaced_safebrowsing -gt 0) { $Red } else { $C.Text }
+        $Tiles.total.Text   = Format-Count $total
+        $barFill.Width = [int]($barTrack.Width * [Math]::Min(1, $pct / 100))
+        $lblPct.Text = "{0:0.#}% of lookups were blocked" -f $pct
+
+        $top = @()
+        foreach ($entry in @($s.top_blocked_domains)) {
+            foreach ($p in $entry.PSObject.Properties) { $top += ,@($p.Name, [long]$p.Value) }
         }
-        $lstTop.EndUpdate()
+        for ($r = 0; $r -lt $TopRows.Count; $r++) {
+            if ($r -lt $top.Count) {
+                $TopRows[$r][0].Text = $top[$r][0]
+                $TopRows[$r][1].Text = Format-Count $top[$r][1]
+            } else {
+                $TopRows[$r][0].Text = if ($r -eq 0) { "Nothing blocked yet." } else { "" }
+                $TopRows[$r][1].Text = ""
+            }
+        }
     } catch {
-        $lblStats.Text = "Stats aren't available right now."
-        $lstTop.Items.Clear()
+        foreach ($t in $Tiles.Values) { $t.Text = "-" }
+        $barFill.Width = 0
+        $lblPct.Text = "Stats aren't available right now."
+        foreach ($row in $TopRows) { $row[0].Text = ""; $row[1].Text = "" }
     }
 }
 
@@ -371,7 +575,7 @@ function Set-Protection([bool]$enabled, [int]$minutes = 0) {
 
 function Confirm-Off {
     $r = [System.Windows.Forms.MessageBox]::Show(
-        "Turn off ad and malware blocking until you turn it back on?`n`nTip: Pause turns it back on by itself after $PauseMinutes minutes.",
+        "Turn off ad and malware blocking until you turn it back on?`n`nTip: Pause turns it back on by itself.",
         $AppName, "YesNo", "Warning")
     return $r -eq "Yes"
 }
@@ -429,25 +633,37 @@ function Do-WifiPause {
 
 function Open-Panel { Start-Process $script:Settings.Panel }
 
+# Open just above the system tray, like other tray apps.
 function Show-Main {
+    $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $form.Location = New-Object System.Drawing.Point ($area.Right - $form.Width - 12), ($area.Bottom - $form.Height - 12)
     $form.Show()
     $form.WindowState = "Normal"
     $form.Activate()
     Refresh-All -WithStats
 }
 
+
 function Show-Settings {
     if ($script:InDialog) { return }
     $script:InDialog = $true
     $dlg = New-Object System.Windows.Forms.Form
+    $dlg.AutoScaleDimensions = New-Object System.Drawing.SizeF 96, 96
+    $dlg.AutoScaleMode = "Dpi"
     $dlg.Text = "$AppName settings"
+    $dlg.Icon = $Icons.unknown
     $dlg.Font = $font
+    $dlg.BackColor = $C.Bg
+    $dlg.ForeColor = $C.Text
     $dlg.FormBorderStyle = "FixedDialog"
     $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false
     $dlg.StartPosition = "CenterScreen"
-    $dlg.ClientSize = New-Object System.Drawing.Size 360, 230
+    $dlg.ShowInTaskbar = $true
     $dlg.TopMost = $true
+    Set-DarkTitleBar $dlg
 
+    $dw = 380
+    $card = Add-Card $dlg 16 16 ($dw - 32) 262
     $y = 14
     $fields = @{}
     foreach ($f in @(
@@ -455,19 +671,23 @@ function Show-Settings {
         @{ k = "Password"; l = "AdGuard Home password" },
         @{ k = "Panel";    l = "Panel address" },
         @{ k = "Tunnel";   l = "WireGuard tunnel name" })) {
-        [void](Add-Control $dlg "Label" 14 ($y + 3) 150 20 $f.l)
-        $tb = Add-Control $dlg "TextBox" 170 $y 175 24
+        [void](Add-Label $card 16 $y 300 18 $f.l $fontSmall $C.Muted)
+        $tb = Add-Control $card "TextBox" 16 ($y + 19) ($dw - 64) 24
+        $tb.BorderStyle = "FixedSingle"
+        $tb.BackColor = $C.Card; $tb.ForeColor = $C.Text
         $tb.Text = $script:Settings.($f.k)
         if ($f.k -eq "Password") { $tb.UseSystemPasswordChar = $true }
         $fields[$f.k] = $tb
-        $y += 34
+        $y += 54
     }
-    $note = Add-Control $dlg "Label" 14 $y 330 32 "The password is the one install.ps1 printed. It's stored encrypted, readable only by your Windows account."
-    $note.ForeColor = $Grey
-    $ok = Add-Control $dlg "Button" 170 190 85 28 "Save"
-    $cancel = Add-Control $dlg "Button" 260 190 85 28 "Cancel"
+    [void](Add-Label $card 16 $y ($dw - 64) 30 "Stored encrypted, readable only by your Windows account, and only sent to this PC." $fontSmall $C.Muted)
+
+    $ok = Add-Button $dlg ($dw - 16 - 196) 290 94 32 "Save" $true
+    $cancel = Add-Button $dlg ($dw - 16 - 94) 290 94 32 "Cancel"
+    $dlg.ClientSize = New-Object System.Drawing.Size $dw, 338
     $dlg.AcceptButton = $ok; $dlg.CancelButton = $cancel
     $ok.DialogResult = "OK"; $cancel.DialogResult = "Cancel"
+    if (-not $script:Settings.Password) { $dlg.Add_Shown({ $fields.Password.Focus() }) }
 
     if ($dlg.ShowDialog() -eq "OK") {
         $panel = $fields.Panel.Text.Trim().TrimEnd("/")
@@ -492,7 +712,7 @@ function Show-Settings {
 
 # ---------- Wire up events ----------
 $btnToggle.Add_Click({ Do-Toggle })
-$btnPause.Add_Click({ Set-Protection $false $PauseMinutes })
+$btnPause.Add_Click({ $pauseMenu.Show($btnPause, (New-Object System.Drawing.Point 0, $btnPause.Height)) })
 $btnPanel.Add_Click({ Open-Panel })
 $btnVpn.Add_Click({ Do-Vpn })
 $lnkSettings.Add_LinkClicked({ Show-Settings })
@@ -501,7 +721,6 @@ $miWifi.Add_Click({ Do-WifiPause })
 
 $miOpen.Add_Click({ Show-Main })
 $miToggle.Add_Click({ Do-Toggle })
-$miPause.Add_Click({ Set-Protection $false $PauseMinutes })
 $miVpn.Add_Click({ Do-Vpn })
 $miPanel.Add_Click({ Open-Panel })
 $miExit.Add_Click({
@@ -510,13 +729,20 @@ $miExit.Add_Click({
     $form.Close()
     [System.Windows.Forms.Application]::Exit()
 })
-$tray.Add_MouseDoubleClick({ Show-Main })
+# One click on the shield opens or hides the window; right-click shows the menu.
+$tray.Add_MouseClick({
+    param($s, $e)
+    if ($e.Button -ne "Left") { return }
+    if ($form.Visible -and $form.WindowState -ne "Minimized") { $form.Hide() } else { Show-Main }
+})
 
 # Closing the window hides it to the tray; Exit in the tray menu quits.
 $form.Add_FormClosing({
     param($sender, $e)
     if (-not $script:Exiting -and $e.CloseReason -eq "UserClosing") { $e.Cancel = $true; $form.Hide() }
 })
+$form.Add_KeyDown({ param($s, $e) if ($e.KeyCode -eq "Escape") { $form.Hide() } })
+$form.KeyPreview = $true
 
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = $PollSeconds * 1000
