@@ -1,0 +1,45 @@
+<#
+  FierSec VPN auto-connect. Runs as SYSTEM on every network change.
+  Turns the FierSec WireGuard tunnel on when this PC is on a Wi-Fi network
+  that isn't in the trusted list, and off when it's back on a trusted one.
+#>
+$ErrorActionPreference = "Continue"
+$Dir      = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Settings = Get-Content (Join-Path $Dir "vpn-settings.json") -Raw | ConvertFrom-Json
+$Conf     = Join-Path $Dir "FierSec.conf"
+$WgExe    = Join-Path $env:ProgramFiles "WireGuard\wireguard.exe"
+$Log      = Join-Path $Dir "vpn.log"
+$Tunnel   = "FierSec"
+
+function Log($msg) {
+    if ((Test-Path $Log) -and (Get-Item $Log).Length -gt 512KB) { Remove-Item $Log -Force }
+    Add-Content $Log "$(Get-Date -Format s) $msg"
+}
+
+function Test-Trusted($name) {
+    foreach ($t in @($Settings.TrustedWifi)) {
+        # Windows adds " 2", " 3" to repeated network names.
+        if ($name -match "^$([regex]::Escape($t))( \d+)?$") { return $true }
+    }
+    return $false
+}
+
+$needVpn = [bool]$Settings.AlwaysOn
+$online = $false
+foreach ($p in Get-NetConnectionProfile -ErrorAction SilentlyContinue) {
+    if ($p.InterfaceAlias -eq $Tunnel) { continue }
+    $nic = Get-NetAdapter -InterfaceIndex $p.InterfaceIndex -ErrorAction SilentlyContinue
+    if (-not $nic) { continue }
+    $online = $true
+    if ($nic.PhysicalMediaType -eq "Native 802.11" -and -not (Test-Trusted $p.Name)) { $needVpn = $true }
+}
+if (-not $online) { return }   # no network: leave things as they are
+
+$running = Get-Service "WireGuardTunnel`$$Tunnel" -ErrorAction SilentlyContinue
+if ($needVpn -and -not $running) {
+    Log "Untrusted network, turning VPN on"
+    & $WgExe /installtunnelservice $Conf
+} elseif (-not $needVpn -and $running) {
+    Log "Trusted network, turning VPN off"
+    & $WgExe /uninstalltunnelservice $Tunnel
+}

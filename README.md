@@ -54,6 +54,8 @@ More: [docs/adguard.md](docs/adguard.md).
 
 ## Roadmap
 
-1. One-container VPN with ad blocking, plus on-PC protection for Windows (this version)
+1. One-container VPN with ad blocking, plus on-PC protection for Windows
+   with bypass blocking, self-healing and VPN auto-connect (this version)
 2. Small FierSec dashboard: VPN status, devices and blocking stats in one page
-3. Fork the Windows client (renamed) with an ad blocking switch and stats
+3. Windows tray app: status, pause button and blocked-today count
+4. Safe auto-updates for AdGuard Home

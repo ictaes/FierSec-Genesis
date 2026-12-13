@@ -14,33 +14,41 @@ param(
     [string]$AdminPassword = "",
     [string]$Version = "v1.0.2",
     [int]$PanelPort = 3080,
-    [string[]]$UpstreamDns = @("https://dns.quad9.net/dns-query", "https://cloudflare-dns.com/dns-query"),
+    # Upstreams are given by IP so AdGuard Home never needs plain DNS,
+    # which lets the firewall block all plain DNS leaving this PC.
+    [string[]]$UpstreamDns = @("https://9.9.9.9/dns-query", "https://1.1.1.1/dns-query"),
     [string[]]$BootstrapDns = @("9.9.9.9", "1.1.1.1")
 )
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"   # makes Invoke-WebRequest much faster
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+. (Join-Path $PSScriptRoot "common.ps1")
 
-$InstallDir = Join-Path $env:ProgramFiles "FierSec\AdGuardHome"
+$InstallDir = Join-Path $FierSecDir "AdGuardHome"
 $Exe        = Join-Path $InstallDir "AdGuardHome.exe"
 $Config     = Join-Path $InstallDir "AdGuardHome.yaml"
-$DnsBackup  = Join-Path $InstallDir "dns-backup.json"
 $Panel      = "http://127.0.0.1:$PanelPort"
 
 $Blocklists = [ordered]@{
-    "OISD Big"   = "https://big.oisd.nl"
-    "HaGeZi Pro" = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.txt"
+    "OISD Big"                   = "https://big.oisd.nl"
+    "HaGeZi Pro"                 = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/pro.txt"
     "HaGeZi Threat Intelligence" = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt"
+    # Blocks other encrypted DNS servers, so apps can't skip FierSec.
+    "HaGeZi Encrypted DNS"       = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/doh.txt"
 }
 
-function Say($msg) { Write-Host "[FierSec] $msg" -ForegroundColor Cyan }
+# Turns off each browser's own secure DNS, which would skip FierSec.
+$BrowserPolicies = @(
+    @{ Key = "HKLM:\SOFTWARE\Policies\Google\Chrome";          Name = "DnsOverHttpsMode"; Value = "off"; Type = "String" }
+    @{ Key = "HKLM:\SOFTWARE\Policies\Microsoft\Edge";         Name = "DnsOverHttpsMode"; Value = "off"; Type = "String" }
+    @{ Key = "HKLM:\SOFTWARE\Policies\BraveSoftware\Brave";    Name = "DnsOverHttpsMode"; Value = "off"; Type = "String" }
+    @{ Key = "HKLM:\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS"; Name = "Enabled"; Value = 0; Type = "DWord" }
+    @{ Key = "HKLM:\SOFTWARE\Policies\Mozilla\Firefox\DNSOverHTTPS"; Name = "Locked";  Value = 1; Type = "DWord" }
+)
 
 # ---------- Checks ----------
-$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
-if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    throw "Run this script in PowerShell as Administrator."
-}
+Assert-Admin
 if (Test-Path $Config) {
     throw "FierSec is already installed. Run uninstall.ps1 first to reinstall."
 }
@@ -75,13 +83,14 @@ try {
 } finally {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
-
-# Only Administrators and SYSTEM may change the install folder.
-icacls $InstallDir /inheritance:r /grant:r "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F" | Out-Null
+Copy-Item (Join-Path $PSScriptRoot "watchdog.ps1") $FierSecDir -Force
+Protect-Folder $FierSecDir
 
 # ---------- Service and first-time setup ----------
 Say "Installing the AdGuard Home service"
 & $Exe -s install | Out-Null
+# Restart it automatically if it ever crashes.
+sc.exe failure AdGuardHome reset= 86400 actions= restart/5000/restart/5000/restart/30000 | Out-Null
 
 function Wait-Http($url) {
     for ($i = 0; $i -lt 60; $i++) {
@@ -129,22 +138,33 @@ foreach ($name in $Blocklists.Keys) {
     catch { Write-Warning "Could not add blocklist '$name'. Add it later in the panel." }
 }
 
-# ---------- Point Windows DNS at AdGuard Home ----------
-Say "Pointing Windows DNS at AdGuard Home"
-$backup = @()
-foreach ($nic in Get-NetAdapter | Where-Object { $_.Status -eq "Up" -and $_.InterfaceDescription -notmatch "WireGuard|Wintun" }) {
-    $v4 = (Get-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4).ServerAddresses
-    $v6 = (Get-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv6).ServerAddresses
-    $backup += [pscustomobject]@{ Name = $nic.Name; IPv4 = @($v4); IPv6 = @($v6) }
-    Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ServerAddresses @("127.0.0.1", "::1")
-    Say "  $($nic.Name): DNS set to this PC"
+# ---------- Stop apps skipping the filter ----------
+Say "Turning off browsers' own secure DNS"
+$policyBackup = @()
+foreach ($p in $BrowserPolicies) {
+    $old = (Get-ItemProperty -Path $p.Key -Name $p.Name -ErrorAction SilentlyContinue).($p.Name)
+    $policyBackup += [pscustomobject]@{ Key = $p.Key; Name = $p.Name; Old = $old }
+    New-Item -Path $p.Key -Force | Out-Null
+    New-ItemProperty -Path $p.Key -Name $p.Name -Value $p.Value -PropertyType $p.Type -Force | Out-Null
 }
-$backup | ConvertTo-Json -Depth 3 | Set-Content $DnsBackup
-Clear-DnsClientCache
+$policyBackup | ConvertTo-Json | Set-Content (Join-Path $FierSecDir "policy-backup.json")
+
+Say "Blocking plain and DNS-over-TLS lookups that skip FierSec"
+foreach ($proto in "UDP", "TCP") {
+    New-NetFirewallRule -DisplayName "FierSec: block outside DNS ($proto)" -Group "FierSec" `
+        -Direction Outbound -Action Block -Protocol $proto -RemotePort 53, 853 | Out-Null
+}
+
+# ---------- Point Windows DNS at AdGuard Home and keep it healthy ----------
+Say "Pointing Windows DNS at FierSec"
+$watchdog = Join-Path $FierSecDir "watchdog.ps1"
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $watchdog
+Register-FierSecTask "Watchdog" $watchdog 2
 
 Write-Host ""
 Say "Done. Ad, tracker, malware and phishing blocking is on."
 Say "Panel: $Panel  (user: $AdminUser)"
+Say "Restart your browsers so they pick up the new DNS settings."
 if ($generated) {
     Write-Host "[FierSec] Generated admin password: $AdminPassword" -ForegroundColor Yellow
     Write-Host "[FierSec] Save it now. It won't be shown again." -ForegroundColor Yellow
