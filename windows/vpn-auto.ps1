@@ -23,6 +23,9 @@ function Test-Trusted($name) {
     return $false
 }
 
+# Liminary Attack Mode has this PC cut off and the VPN off on purpose.
+if (Test-Path (Join-Path (Split-Path $Dir) "AttackMode\active.json")) { return }
+
 $needVpn = [bool]$Settings.AlwaysOn
 $online = $false
 foreach ($p in Get-NetConnectionProfile -ErrorAction SilentlyContinue) {

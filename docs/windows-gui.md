@@ -9,6 +9,7 @@ window follows Windows light or dark mode.
 | Green, tick | You're protected |
 | Amber, pause bars | Paused, or Windows is using normal DNS for a while (Wi-Fi login pause or failsafe) |
 | Red, cross | Blocking is off, or the blocking service stopped |
+| Red, exclamation mark | Liminary Attack Mode is on |
 | Grey, dash | Checking, or it needs your AdGuard Home password |
 
 From the window or the tray menu you can:
@@ -170,6 +171,92 @@ Limits: FierSec checks every 5 seconds, so a program that connects for
 only a moment can be missed, and the alert comes after the program has
 already connected. It watches TCP connections, which nearly every app
 uses. Your choices are saved in `%APPDATA%\FierSec\apps.json`.
+
+## Liminary Attack Mode
+
+For when malware is already on your PC. Open it with the big red button
+at the bottom of the window, or from the tray menu.
+
+**Starting it** (one Windows prompt):
+
+- Cuts the PC off from the internet and your network. Windows Firewall
+  turns on for every network type, blocks every incoming connection, and
+  blocks every outgoing one except Microsoft Defender (updates and cloud
+  checks), FierSec's DNS and DHCP. Every firewall "allow" rule that was
+  on is turned off and written down. The network adapters restart, which
+  cuts connections that were already open. Then FierSec tries to reach the
+  internet itself: if that works, it tells you to unplug the network.
+- Disconnects the VPN, and stops it reconnecting by itself.
+- Turns on ransomware protection (controlled folder access).
+- Starts a Defender full scan. While it's on, a quick scan runs every 2
+  hours, and Update Defender uses Defender's direct download from
+  Microsoft.
+- Adds **End Liminary Attack Mode** to the Start menu, in case the app
+  won't open.
+
+**While it's on**, the window has:
+
+- **Programs**: what's running, with the suspicious ones flagged (not
+  signed, pretending to be a Windows program, running from Temp,
+  Downloads or another shared folder, a file less than a week old, or
+  started during Attack Mode). **Stop** ends a program. **Quarantine**
+  stops it, blocks it in the firewall and moves the file to
+  `C:\Program Files\FierSec\Quarantine`, where nothing can run. **Check
+  file** opens the Defender + VirusTotal checker (VirusTotal can't be
+  reached while isolated, so only Defender runs).
+- **Startup**: what starts with Windows (Run keys, Startup folders,
+  scheduled tasks, non-Microsoft services), flagged the same way. Turn
+  any off, and back on later.
+- **Settings check**: settings malware likes to change, compared with
+  what FierSec sets up itself: DNS that doesn't go through FierSec, a
+  hosts file with entries, a proxy (yours or Windows'), firewall rules
+  letting an unsigned or oddly placed program through or opening every
+  port, AdGuard Home upstream servers that aren't FierSec's, and custom
+  rules that let domains past the blocklists. **Fix** puts each one back;
+  **Keep as is** is for ones you set up yourself.
+- **Quarantine**: restore a file, or delete it for good.
+- **If it's bad**: what to do, in order: emergency shutdown if files are
+  being encrypted, the Offline scan, changing passwords from another
+  device, calling your bank, and when to reset Windows instead.
+- **Log**: everything you did and everything FierSec noticed.
+
+FierSec keeps checking every minute: new suspicious programs, new startup
+entries, Defender finding something, and anything undoing the isolation
+(click **Re-apply isolation** if so). Each pops up a notice.
+
+**Offline scan** restarts the PC and runs Microsoft Defender Offline,
+which scans before Windows loads. **Emergency shutdown** turns the PC
+off at once. Both ask first. Attack Mode stays on through a restart.
+
+**Ending it** (one Windows prompt) turns the written-down firewall rules
+back on, removes Attack Mode's own rules, and reconnects the VPN if it was
+on. It doesn't trust the saved settings blindly, since malware may have
+changed them before you started Attack Mode: the firewall always ends up
+on and blocking incoming connections, and firewall rules flagged in
+Settings check stay off unless you chose Keep. Anything else you changed
+meanwhile (like blocking an app) is kept. You choose whether ransomware
+protection stays on. If FierSec can't put the firewall back rule by rule,
+it imports the whole policy it exported at the start, from
+`C:\Program Files\FierSec\AttackMode\firewall-before.wfw`.
+
+If the app won't open, use Start menu > **End Liminary Attack Mode**, or
+in PowerShell as Administrator:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "C:\Program Files\FierSec\Gui\fiersec-admin.ps1" -Action attack-off -Value on
+```
+
+It never stops or quarantines Windows' own critical programs (anything
+Windows marks critical, signed Windows programs in the Windows folder),
+Defender, FierSec or WireGuard. Both the window and the admin side check
+this.
+
+**Its limits.** Attack Mode contains a threat and helps you clean up, but
+it can't promise the PC is clean. Malware with Administrator rights can
+hide from, or undo, anything running on the same PC, FierSec included.
+If Defender keeps finding things, or you're not sure, back up your own
+files and reset Windows (Settings > System > Recovery > Reset this PC >
+Remove everything).
 
 ## Updates
 

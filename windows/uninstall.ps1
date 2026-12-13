@@ -38,6 +38,14 @@ Remove-Item (Join-Path $env:LOCALAPPDATA "FierSec\Assistant") -Recurse -Force -E
 try { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree('SOFTWARE\Classes\*\shell\FierSecCheck', $false) } catch { }
 try { [Microsoft.Win32.Registry]::LocalMachine.DeleteSubKeyTree('SOFTWARE\Classes\*\shell\FierSecSandbox', $false) } catch { }
 
+# Liminary Attack Mode: bring the network back first.
+if (Test-Path (Join-Path $FierSecDir "AttackMode\active.json")) {
+    Say "Ending Liminary Attack Mode"
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $FierSecDir "Gui\fiersec-admin.ps1") -Action attack-off -Value on
+}
+Remove-NetFirewallRule -Group "FierSec Attack Mode" -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\End Liminary Attack Mode.lnk") -ErrorAction SilentlyContinue
+
 # VPN
 $WgExe = Join-Path $env:ProgramFiles "WireGuard\wireguard.exe"
 if ((Get-Service "WireGuardTunnel`$FierSec" -ErrorAction SilentlyContinue) -and (Test-Path $WgExe)) {
