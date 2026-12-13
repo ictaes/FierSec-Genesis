@@ -12,6 +12,8 @@ $AttackDir      = Join-Path $AttackRoot "AttackMode"           # admins write, y
 $AttackState    = Join-Path $AttackDir "active.json"           # exists while Attack Mode is on
 $AttackAdminLog = Join-Path $AttackDir "attack-mode.log"
 $AttackQIndex   = Join-Path $AttackDir "quarantine.json"
+$AttackEventsAdmin = Join-Path $AttackDir "events.jsonl"              # timeline of admin actions, hash-chained
+$AttackEventsUser  = Join-Path $env:LOCALAPPDATA "FierSec\attack-events.jsonl"   # timeline of what the app saw and did
 $AttackStartupOff = Join-Path $AttackDir "startup-off.json"
 $AttackQDir     = Join-Path $AttackRoot "Quarantine"           # admins only, nothing in it can run
 $AttackGroup    = "FierSec Attack Mode"                        # Windows Firewall rule group
@@ -183,6 +185,64 @@ function Get-AttackSettingFindings($before) {
         }
     }
     return @($out)
+}
+
+# ---------- Timeline (hash-chained event log) ----------
+# Each line is "<hash><TAB><event as JSON>". The hash covers the previous
+# line's hash plus this line's JSON, so editing, removing or reordering a
+# line breaks the chain from there on. That shows tampering; it can't stop
+# it, and something with Administrator rights could rewrite the whole file.
+
+function Get-AttackTextHash([string]$text) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text))).Replace("-", "").ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
+
+$script:AttackLastHash = @{}   # file -> hash of its last line
+function Add-AttackEvent([string]$file, [string]$source, [string]$cat, [string]$text, $data = $null, [string]$session = "") {
+    try {
+        New-Item -ItemType Directory -Path (Split-Path $file) -Force | Out-Null
+        $prev = $script:AttackLastHash[$file]
+        if (-not $prev) {
+            $prev = "0" * 64
+            if (Test-Path -LiteralPath $file) {
+                $last = Get-Content -LiteralPath $file -Tail 1 -Encoding UTF8
+                if ($last -and $last.IndexOf("`t") -eq 64) { $prev = $last.Substring(0, 64) }
+            }
+        }
+        $e = [ordered]@{ at = (Get-Date).ToString("o"); session = $session; source = $source; cat = $cat; text = $text; data = $data; prev = $prev }
+        $json = ConvertTo-Json -InputObject $e -Compress -Depth 6
+        $hash = Get-AttackTextHash ($prev + $json)
+        [IO.File]::AppendAllText($file, "$hash`t$json`r`n", (New-Object Text.UTF8Encoding $false))
+        $script:AttackLastHash[$file] = $hash
+    } catch { }
+}
+
+# All events in a file, each with .Ok (the chain holds up to and including
+# it), plus a summary: @{ Events; Count; Broken (line number or 0) }.
+function Read-AttackEvents([string]$file) {
+    $events = New-Object System.Collections.ArrayList
+    $broken = 0
+    if (Test-Path -LiteralPath $file) {
+        $prev = "0" * 64
+        $n = 0
+        foreach ($line in [IO.File]::ReadAllLines($file, [Text.Encoding]::UTF8)) {
+            if (-not $line.Trim()) { continue }
+            $n++
+            $tab = $line.IndexOf("`t")
+            if ($tab -ne 64) { if (-not $broken) { $broken = $n }; continue }
+            $hash = $line.Substring(0, 64); $json = $line.Substring(65)
+            $good = (Get-AttackTextHash ($prev + $json)) -eq $hash
+            try { $e = $json | ConvertFrom-Json } catch { if (-not $broken) { $broken = $n }; continue }
+            if (-not $good -or $e.prev -ne $prev) { if (-not $broken) { $broken = $n } }
+            $e | Add-Member NoteProperty Ok (-not $broken) -Force
+            $e | Add-Member NoteProperty Hash $hash -Force
+            [void]$events.Add($e)
+            $prev = $hash
+        }
+    }
+    return @{ Events = $events; Count = $events.Count; Broken = $broken }
 }
 
 # ---------- Isolation, as anyone can see it ----------

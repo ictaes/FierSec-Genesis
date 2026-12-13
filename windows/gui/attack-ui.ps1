@@ -238,12 +238,23 @@ function Show-AttackWindow {
     $b2.Add_Click({ Start-AttackOfflineScan })
     $b3.Add_Click({ Start-Process "ms-settings:recovery" })
 
-    # Log
-    $pLog = New-AttackTab $tabs "Log"
+    # Timeline
+    $pLog = New-AttackTab $tabs "Timeline"
+    $top = New-Object System.Windows.Forms.Panel
+    $top.Dock = "Top"; $top.Height = 56; $top.BackColor = $C.Bg
+    $pLog.Controls.Add($top)
+    [void](Add-Label $top 0 6 60 20 "Session" $font $C.Text)
+    $ui.Sessions = Add-Control $top "ComboBox" 62 2 300 24
+    $ui.Sessions.DropDownStyle = "DropDownList"
+    $ui.Redact = Add-Control $top "CheckBox" 376 2 300 24 "Hide my user name and PC name in exports"
+    $ui.Redact.Checked = $true
+    $ui.Integrity = Add-Label $top 0 32 760 20 "" $fontSmall $C.Muted
+    $ui.Integrity.Anchor = "Top, Left, Right"
     $bar = New-AttackButtonBar $pLog
+    $ui.BtnExport = Add-AttackBarButton $bar "Export..." 100 $true $Blue
     $ui.BtnLog = Add-AttackBarButton $bar "Refresh" 90
-    $ui.Log = New-AttackTextBox $pLog
-    $ui.Log.Font = New-Object System.Drawing.Font("Consolas", 9)
+    $ui.BtnLogDir = Add-AttackBarButton $bar "Open log folders" 140
+    $ui.Timeline = New-AttackListView $pLog @(@("When", 130), @("Type", 90), @("What happened", 380), @("By", 70), @("Details", 400))
 
     # ---------- Events ----------
     $ui.BtnStart.Add_Click({ Start-AttackModeUi })
@@ -273,7 +284,10 @@ function Show-AttackWindow {
     $ui.BtnSShow.Add_Click({ $e = Get-AttackSelected $script:AttackUi.Startup; if ($e) { Show-AttackFile $e.Path } })
     $ui.BtnQRestore.Add_Click({ $q = Get-AttackSelected $script:AttackUi.Quar; if ($q) { Restore-AttackQuarantineUi $q $false; Fill-AttackQuarantine } })
     $ui.BtnQDelete.Add_Click({ $q = Get-AttackSelected $script:AttackUi.Quar; if ($q) { Restore-AttackQuarantineUi $q $true; Fill-AttackQuarantine } })
-    $ui.BtnLog.Add_Click({ Fill-AttackLog })
+    $ui.BtnLog.Add_Click({ Fill-AttackTimeline -Reload })
+    $ui.Sessions.Add_SelectedIndexChanged({ Fill-AttackTimeline })
+    $ui.BtnExport.Add_Click({ Export-AttackTimelineUi })
+    $ui.BtnLogDir.Add_Click({ Start-Process explorer.exe "`"$AttackDir`""; Start-Process explorer.exe "`"$(Split-Path $AttackEventsUser)`"" })
     $ui.BtnFix.Add_Click({ $x = Get-AttackSelected $script:AttackUi.Settings; if ($x) { Repair-AttackSettingUi $x } })
     $ui.BtnKeep.Add_Click({
         $x = Get-AttackSelected $script:AttackUi.Settings; if (-not $x) { return }
@@ -282,7 +296,7 @@ function Show-AttackWindow {
     })
     $ui.BtnSetAgain.Add_Click({ $script:AttackUi.SetNote.Text = "Checking..."; Request-AttackSettingsCheck })
     $tabs.Add_SelectedIndexChanged({
-        switch ($script:AttackUi.Tabs.SelectedTab.Text) { "Log" { Fill-AttackLog } "Quarantine" { Fill-AttackQuarantine } }
+        switch ($script:AttackUi.Tabs.SelectedTab.Text) { "Timeline" { Fill-AttackTimeline -Reload } "Quarantine" { Fill-AttackQuarantine } }
     })
     $f.Add_FormClosed({ $script:AttackUi.Form = $null })
     $f.KeyPreview = $true
@@ -336,6 +350,7 @@ function Update-AttackWindow([switch]$Lists) {
         elseif (-not $s.Verified) { [void]$lines.Add("!  Network: blocked, but a test connection to $($s.Leak) still got out. Unplug the network cable or turn on airplane mode.") }
         else { [void]$lines.Add("$ok  Network: cut off. A test connection was blocked. Only Defender, FierSec's DNS and DHCP can go out.") }
         [void]$lines.Add($(if ($s.CfaOn) { "$ok  Ransomware protection: on." } else { "!  Ransomware protection couldn't be turned on (Tamper Protection or another antivirus may manage it)." }))
+        [void]$lines.Add("$ok  AutoPlay and AutoRun: off, so a USB drive can't start anything by itself.")
         [void]$lines.Add($(if ($s.VpnWasOn) { "$ok  VPN: disconnected. It reconnects when you end Attack Mode." } else { "$ok  VPN: off." }))
         $scanText = if ($scanning) { "a $($script:ScanKind) is running now" } else { "no scan running" }
         $threats = Get-ThreatCount
@@ -433,20 +448,6 @@ function Fill-AttackQuarantine {
         [void]$ui.Quar.Items.Add($item)
     }
     $ui.Quar.EndUpdate()
-}
-
-function Fill-AttackLog {
-    $ui = $script:AttackUi
-    if (-not $ui.Form -or $ui.Form.IsDisposed) { return }
-    $parts = @()
-    foreach ($pair in @(@("What you did and what FierSec noticed", $AttackUserLog), @("Changes made with Administrator rights", $AttackAdminLog))) {
-        $text = ""
-        try { if (Test-Path -LiteralPath $pair[1]) { $text = (Get-Content -LiteralPath $pair[1] -Tail 300) -join "`r`n" } } catch { }
-        if (-not $text) { $text = "(nothing yet)" }
-        $parts += "== $($pair[0]) ==`r`n$($pair[1])`r`n`r`n$text"
-    }
-    $ui.Log.Text = $parts -join "`r`n`r`n"
-    $ui.Log.SelectionStart = 0
 }
 
 function Fill-AttackSettings {
