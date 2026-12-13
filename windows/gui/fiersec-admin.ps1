@@ -11,15 +11,19 @@
     pause-dns          Use normal DNS for a few minutes, for Wi-Fi login
                        pages (same as pause.ps1).
     start-adguard      Start the blocking service.
+    defender-set       Turn a Defender protection on or off:
+                       -Setting cfa | pua | network  -Value on | off
 
   Exit codes: 0 done, 2 WireGuard not installed, 3 tunnel not found,
   4 bad input, 5 anything else.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet("vpn-up", "vpn-down", "pause-dns", "start-adguard")][string]$Action,
+    [Parameter(Mandatory)][ValidateSet("vpn-up", "vpn-down", "pause-dns", "start-adguard", "defender-set")][string]$Action,
     [string]$Tunnel = "FierSec",
-    [ValidateRange(1, 60)][int]$Minutes = 5
+    [ValidateRange(1, 60)][int]$Minutes = 5,
+    [ValidateSet("", "cfa", "pua", "network")][string]$Setting = "",
+    [ValidateSet("", "on", "off")][string]$Value = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -57,6 +61,19 @@ function Set-ManualVpn([string]$mode) {
 
 try {
     switch ($Action) {
+        "defender-set" {
+            if (-not $Setting -or -not $Value) { exit 4 }
+            $v = if ($Value -eq "on") { 1 } else { 0 }
+            switch ($Setting) {
+                "cfa"     { Set-MpPreference -EnableControlledFolderAccess $(if ($v) { "Enabled" } else { "Disabled" }) }
+                "pua"     { Set-MpPreference -PUAProtection $(if ($v) { "Enabled" } else { "Disabled" }) }
+                "network" { Set-MpPreference -EnableNetworkProtection $(if ($v) { "Enabled" } else { "Disabled" }) }
+            }
+            # Tamper Protection or a policy can silently refuse; check it took.
+            $p = Get-MpPreference
+            $now = switch ($Setting) { "cfa" { $p.EnableControlledFolderAccess } "pua" { $p.PUAProtection } "network" { $p.EnableNetworkProtection } }
+            if ([int]$now -ne $v) { exit 5 }
+        }
         "start-adguard" {
             Start-Service -Name "AdGuardHome"
         }

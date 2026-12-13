@@ -50,6 +50,31 @@ Either way the password is kept encrypted with your Windows account
 (DPAPI) in `%APPDATA%\FierSec\gui.json`, and only ever sent to the panel
 on this PC.
 
+## Microsoft Defender
+
+FierSec doesn't replace Defender; it gives you its main controls in the
+same window:
+
+- whether Defender is on, how old its virus definitions are, when it last
+  scanned, and threats found in the last 30 days
+- **Quick scan** and **Full scan**, which run in the background and pop
+  up a notice when they finish (also in the tray menu)
+- **More**: update definitions, open the threat history or Windows
+  Security, and three extra protections that are off by default in
+  Windows:
+  - *Ransomware protection* (controlled folder access): unknown apps
+    can't change files in Documents, Pictures, Desktop and similar
+    folders. If it blocks an app you trust, allow it in Windows Security.
+  - *Block potentially unwanted apps*: adware, bundled toolbars, coin
+    miners.
+  - *Network protection*: blocks dangerous sites in every app, not only
+    in Edge.
+
+Scans run as you, with no prompt. Changing those protections shows a
+Windows (UAC) prompt. If Tamper Protection or a work policy manages
+Defender, the app says so and you change it in Windows Security instead.
+It warns you if Defender's real-time protection gets turned off.
+
 ## Updates
 
 When a new version is out, the app shows a notification and a green

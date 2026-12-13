@@ -123,9 +123,10 @@ function Get-AghError($err) {
 }
 
 # ---------- Elevated actions ----------
-function Invoke-Admin([string]$Action, [string]$Tunnel = "") {
+function Invoke-Admin([string]$Action, [string]$Tunnel = "", [string[]]$Extra = @()) {
     $argList = @("-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", "`"$AdminHelper`"", "-Action", $Action)
     if ($Tunnel) { $argList += @("-Tunnel", $Tunnel) }
+    $argList += $Extra
     try {
         $p = Start-Process -FilePath "powershell.exe" -ArgumentList $argList -Verb RunAs -Wait -PassThru -WindowStyle Hidden
         return $p.ExitCode
@@ -373,8 +374,40 @@ $lblVpn = Add-Label $vpn 34 14 180 24 "VPN" $fontHead $C.Text
 $lblTunnel = Add-Label $vpn 34 40 200 20 "" $fontSmall $C.Muted
 $btnVpn = Add-Button $vpn ($CW - 132) 21 116 34 "Connect" $true
 
+# Microsoft Defender card.
+$y = $y + 76 + 12
+$def = Add-Card $form $M $y $CW 118
+$dotDef = Add-Dot $def 16 21
+$lblDef = Add-Label $def 34 14 ($CW - 50) 24 "Microsoft Defender" $fontHead $C.Text
+$lblDefInfo = Add-Label $def 34 40 ($CW - 50) 18 "" $fontSmall $C.Muted
+$lblDefThreats = Add-Label $def 34 58 ($CW - 50) 18 "" $fontSmall $C.Muted
+$dbw = [int](($CW - 32 - 16) / 3)
+$btnQuick = Add-Button $def 16 80 $dbw 30 "Quick scan"
+$btnFull  = Add-Button $def (16 + $dbw + 8) 80 $dbw 30 "Full scan"
+$btnDefMore = Add-Button $def (16 + 2 * ($dbw + 8)) 80 $dbw 30 "More  $([char]0x25BE)"
+
+$defMenu = New-Object System.Windows.Forms.ContextMenuStrip
+$miDefUpdate = $defMenu.Items.Add("Update virus definitions")
+[void]$defMenu.Items.Add("-")
+$DefSwitches = [ordered]@{
+    cfa     = "Ransomware protection (controlled folder access)"
+    pua     = "Block potentially unwanted apps"
+    network = "Block dangerous sites in all apps (network protection)"
+}
+$DefItems = @{}
+foreach ($k in $DefSwitches.Keys) {
+    $item = New-Object System.Windows.Forms.ToolStripMenuItem $DefSwitches[$k]
+    $item.Tag = $k
+    $item.Add_Click({ param($s, $e) Set-DefenderSwitch ([string]$s.Tag) (-not $s.Checked) })
+    [void]$defMenu.Items.Add($item)
+    $DefItems[$k] = $item
+}
+[void]$defMenu.Items.Add("-")
+$miDefHistory = $defMenu.Items.Add("Show threat history")
+$miDefOpen = $defMenu.Items.Add("Open Windows Security")
+
 # Footer.
-$y = $y + 76 + 10
+$y = $y + 118 + 10
 $lnkSettings = Add-Link $form $M $y 64 20 "Settings"
 $lnkUpdate = Add-Link $form ($M + 70) $y 150 20 "Check for updates"
 $lblUpdated = Add-Label $form ($M + 224) $y ($CW - 224) 20 "" $fontSmall $C.Muted
@@ -404,6 +437,7 @@ foreach ($label in $PauseChoices.Keys) {
 $miWifi   = $menu.Items.Add("Wi-Fi login page won't load?")
 [void]$menu.Items.Add("-")
 $miVpn    = $menu.Items.Add("Connect VPN")
+$miScan   = $menu.Items.Add("Quick scan with Defender")
 [void]$menu.Items.Add("-")
 $miPanel  = $menu.Items.Add("Open AdGuard Home panel")
 $miExit   = $menu.Items.Add("Exit")
@@ -590,6 +624,7 @@ function Refresh-All([switch]$WithStats) {
         return
     }
     if ($WithStats -and $st.agh -eq "ok") { Update-Stats }
+    if ($WithStats -or $script:ScanProc -or ($script:Tick % 10 -eq 0)) { Update-Defender }
     Update-Ui
 }
 
@@ -691,6 +726,137 @@ function Install-Update {
     }
 }
 
+# ---------- Microsoft Defender ----------
+$MpCmd = Join-Path $env:ProgramFiles "Windows Defender\MpCmdRun.exe"
+$script:ScanProc = $null; $script:ScanKind = ""; $script:LastRtp = $null; $script:ThreatsBefore = 0; $script:Tick = 0
+
+function Format-Ago($when) {
+    if (-not $when -or ([datetime]$when).Year -lt 2000) { return "never" }
+    $d = (Get-Date) - [datetime]$when
+    if ($d.TotalMinutes -lt 2) { return "just now" }
+    if ($d.TotalHours -lt 1) { return "$([int]$d.TotalMinutes) min ago" }
+    if ($d.TotalDays -lt 1) { return "$([int][Math]::Floor($d.TotalHours)) h ago" }
+    if ($d.TotalDays -lt 2) { return "yesterday" }
+    return "$([int][Math]::Floor($d.TotalDays)) days ago"
+}
+
+function Get-ThreatCount {
+    try { return @(Get-MpThreatDetection -ErrorAction Stop).Count } catch { return 0 }
+}
+
+function Update-Defender {
+    $scanning = $false
+    if ($script:ScanProc) {
+        if ($script:ScanProc.HasExited) {
+            $code = $script:ScanProc.ExitCode
+            $kind = $script:ScanKind
+            $script:ScanProc = $null
+            if ($kind -eq "update") {
+                if ($code -eq 0) { Notify "Defender's virus definitions are up to date." "Info" }
+                else { Notify "Defender couldn't update its definitions. Check the internet connection." }
+            } else {
+                $after = Get-ThreatCount
+                if ($after -gt $script:ThreatsBefore) {
+                    Notify "Defender $kind scan found $($after - $script:ThreatsBefore) threat(s) and dealt with them. See More > Show threat history."
+                } elseif ($code -eq 0) {
+                    Notify "Defender $kind scan finished. No threats found." "Info"
+                } else {
+                    Notify "Defender's $kind scan didn't finish (code $code). Try it from Windows Security."
+                }
+            }
+        } else { $scanning = $true }
+    }
+    try {
+        $mp = Get-MpComputerStatus -ErrorAction Stop
+    } catch {
+        $lblDef.Text = "Defender status unavailable"; $dotDef.Tag = $Grey; $dotDef.Invalidate()
+        $lblDefInfo.Text = "Windows didn't report Defender's status."
+        $lblDefThreats.Text = ""
+        foreach ($b in $btnQuick, $btnFull) { $b.Enabled = $false }
+        return
+    }
+    $active = $mp.AMServiceEnabled -and $mp.AntivirusEnabled
+    $rtp = [bool]$mp.RealTimeProtectionEnabled
+    if (-not $active) {
+        $lblDef.Text = "Defender isn't active"; $dot = $Grey
+        $lblDefInfo.Text = "Another antivirus may be in charge."
+    } elseif (-not $rtp) {
+        $lblDef.Text = "Defender real-time protection is OFF"; $dot = $Red
+        $lblDefInfo.Text = "Turn it back on in Windows Security."
+    } else {
+        $lblDef.Text = "Defender is on"; $dot = $Green
+        $sigAge = (Get-Date) - [datetime]$mp.AntivirusSignatureLastUpdated
+        if ($sigAge.TotalDays -gt 3) { $dot = $Amber }
+        $lastScan = @($mp.QuickScanEndTime, $mp.FullScanEndTime) | Where-Object { $_ } | Sort-Object -Descending | Select-Object -First 1
+        $lblDefInfo.Text = "Definitions updated $(Format-Ago $mp.AntivirusSignatureLastUpdated)  $([char]0x00B7)  last scan $(Format-Ago $lastScan)"
+    }
+    if ($scanning) {
+        $lblDefInfo.Text = if ($script:ScanKind -eq "update") { "Updating virus definitions..." } else { "$((Get-Culture).TextInfo.ToTitleCase($script:ScanKind)) scan running. You can keep using your PC." }
+        $dot = $Blue
+    }
+    $dotDef.Tag = $dot; $dotDef.Invalidate()
+    if ($script:LastRtp -eq $true -and -not $rtp) { Notify "Defender real-time protection was turned off." }
+    $script:LastRtp = $rtp
+
+    try {
+        $since = (Get-Date).AddDays(-30)
+        $recent = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { $_.InitialDetectionTime -gt $since })
+        if ($recent.Count -eq 0) { $lblDefThreats.Text = "No threats found in the last 30 days."; $lblDefThreats.ForeColor = $C.Muted }
+        else { $lblDefThreats.Text = "$($recent.Count) threat(s) found in the last 30 days. See More > Show threat history."; $lblDefThreats.ForeColor = $Red }
+    } catch { $lblDefThreats.Text = "" }
+
+    foreach ($b in $btnQuick, $btnFull) { $b.Enabled = $active -and -not $scanning }
+    $miScan.Enabled = $active -and -not $scanning
+    $miDefUpdate.Enabled = $active -and -not $scanning
+
+    try {
+        $pref = Get-MpPreference -ErrorAction Stop
+        $DefItems.cfa.Checked     = $pref.EnableControlledFolderAccess -eq 1
+        $DefItems.pua.Checked     = $pref.PUAProtection -eq 1
+        $DefItems.network.Checked = $pref.EnableNetworkProtection -eq 1
+        foreach ($i in $DefItems.Values) { $i.Enabled = $active }
+    } catch {
+        foreach ($i in $DefItems.Values) { $i.Enabled = $false }
+    }
+}
+
+# Scans and updates run as your normal user through Defender's own tool,
+# in the background, so no Windows prompt is needed.
+function Start-DefenderJob([string]$kind) {
+    if ($script:ScanProc -and -not $script:ScanProc.HasExited) { return }
+    if (-not (Test-Path $MpCmd)) {
+        [void][System.Windows.Forms.MessageBox]::Show("Couldn't find Defender's scanner on this PC.", $AppName, "OK", "Error"); return
+    }
+    $args2 = switch ($kind) {
+        "quick"  { @("-Scan", "-ScanType", "1") }
+        "full"   { @("-Scan", "-ScanType", "2") }
+        "update" { @("-SignatureUpdate") }
+    }
+    if ($kind -eq "full") {
+        $r = [System.Windows.Forms.MessageBox]::Show("A full scan checks every file and can take an hour or more. Your PC stays usable meanwhile. Start it?", $AppName, "YesNo", "Question")
+        if ($r -ne "Yes") { return }
+    }
+    $script:ScanKind = $kind
+    $script:ThreatsBefore = Get-ThreatCount
+    $script:ScanProc = Start-Process -FilePath $MpCmd -ArgumentList $args2 -WindowStyle Hidden -PassThru
+    if ($kind -ne "update") { Notify "Defender $kind scan started. FierSec will tell you when it's done." "Info" }
+    Update-Defender
+}
+
+function Set-DefenderSwitch([string]$name, [bool]$on) {
+    if ($on -and $name -eq "cfa") {
+        $r = [System.Windows.Forms.MessageBox]::Show(
+            "Turn on ransomware protection?`n`nApps Windows doesn't know can't change files in Documents, Pictures, Videos, Music and Desktop. If one of your apps gets blocked, Windows tells you, and you can allow it in Windows Security > Ransomware protection.",
+            $AppName, "YesNo", "Question")
+        if ($r -ne "Yes") { return }
+    }
+    $code = Invoke-Admin "defender-set" "" @("-Setting", $name, "-Value", $(if ($on) { "on" } else { "off" }))
+    if ($code -ne 0 -and $code -ne -1) {
+        [void][System.Windows.Forms.MessageBox]::Show("Windows didn't accept the change. If Tamper Protection or a work policy manages Defender, change it in Windows Security instead.", $AppName, "OK", "Warning")
+    }
+    Update-Defender
+}
+
 # ---------- Actions ----------
 function Set-Protection([bool]$enabled, [int]$minutes = 0) {
     try {
@@ -766,6 +932,12 @@ function Open-Panel { Start-Process $script:Settings.Panel }
 # Open just above the system tray, like other tray apps.
 function Show-Main {
     $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    # On short screens, fit the window and let it scroll.
+    if ($form.Height -gt $area.Height - 24 -and -not $form.AutoScroll) {
+        $form.AutoScroll = $true
+        $form.Width += [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth
+        $form.Height = $area.Height - 24
+    }
     $form.Location = New-Object System.Drawing.Point ($area.Right - $form.Width - 12), ($area.Bottom - $form.Height - 12)
     $form.Show()
     $form.WindowState = "Normal"
@@ -846,6 +1018,13 @@ $btnPause.Add_Click({ $pauseMenu.Show($btnPause, (New-Object System.Drawing.Poin
 $btnPanel.Add_Click({ Open-Panel })
 $btnVpn.Add_Click({ Do-Vpn })
 $lnkSettings.Add_LinkClicked({ Show-Settings })
+$btnQuick.Add_Click({ Start-DefenderJob "quick" })
+$btnFull.Add_Click({ Start-DefenderJob "full" })
+$btnDefMore.Add_Click({ $defMenu.Show($btnDefMore, (New-Object System.Drawing.Point 0, $btnDefMore.Height)) })
+$miDefUpdate.Add_Click({ Start-DefenderJob "update" })
+$miDefHistory.Add_Click({ Start-Process "windowsdefender://threathistory/" })
+$miDefOpen.Add_Click({ Start-Process "windowsdefender:" })
+$miScan.Add_Click({ Start-DefenderJob "quick" })
 $lnkUpdate.Add_LinkClicked({ if ($script:Update) { Install-Update } else { Check-Updates -Manual } })
 $lnkWifi.Add_LinkClicked({ Do-WifiPause })
 $miWifi.Add_Click({ Do-WifiPause })
