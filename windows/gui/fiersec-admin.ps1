@@ -1,0 +1,96 @@
+<#
+.SYNOPSIS
+  The few FierSec actions that need Administrator rights. The FierSec tray
+  app runs this through a UAC prompt, one action at a time, so the app
+  itself never runs as Administrator.
+
+  Actions:
+    vpn-up / vpn-down  Connect or disconnect the VPN. If setup-vpn.ps1 is
+                       set up, this is a manual override: auto-connect
+                       leaves it alone until this PC joins another network.
+    pause-dns          Use normal DNS for a few minutes, for Wi-Fi login
+                       pages (same as pause.ps1).
+    start-adguard      Start the blocking service.
+
+  Exit codes: 0 done, 2 WireGuard not installed, 3 tunnel not found,
+  4 bad input, 5 anything else.
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateSet("vpn-up", "vpn-down", "pause-dns", "start-adguard")][string]$Action,
+    [string]$Tunnel = "FierSec",
+    [ValidateRange(1, 60)][int]$Minutes = 5
+)
+
+$ErrorActionPreference = "Stop"
+
+$FierSecDir = Join-Path $env:ProgramFiles "FierSec"
+$VpnDir     = Join-Path $FierSecDir "VPN"
+$WireGuard  = Join-Path $env:ProgramFiles "WireGuard\wireguard.exe"
+$WgConfigs  = Join-Path $env:ProgramFiles "WireGuard\Data\Configurations"
+
+function Test-TunnelName($name) {
+    # Same characters WireGuard for Windows accepts in a tunnel name.
+    return $name -match '^[A-Za-z0-9_=+.-]{1,32}$' -and -not $name.StartsWith(".") -and -not $name.EndsWith(".")
+}
+
+# The networks this PC is on right now. vpn-auto.ps1 uses the same rule to
+# tell when the network changed.
+function Get-NetworkKey {
+    $names = foreach ($p in Get-NetConnectionProfile -ErrorAction SilentlyContinue) {
+        if ($p.InterfaceAlias -ne "FierSec") { $p.Name }
+    }
+    return (@($names) | Sort-Object) -join "|"
+}
+
+# wireguard.exe is a windowed program, so wait for it explicitly.
+function Invoke-WireGuard([string[]]$arguments) {
+    $p = Start-Process -FilePath $WireGuard -ArgumentList $arguments -Wait -PassThru -WindowStyle Hidden
+    if ($p.ExitCode -ne 0) { exit 5 }
+}
+
+function Set-ManualVpn([string]$mode) {
+    if (-not (Test-Path (Join-Path $VpnDir "vpn-auto.ps1"))) { return }
+    @{ Mode = $mode; Network = (Get-NetworkKey); At = (Get-Date).ToString("o") } |
+        ConvertTo-Json | Set-Content (Join-Path $VpnDir "manual.json")
+}
+
+try {
+    switch ($Action) {
+        "start-adguard" {
+            Start-Service -Name "AdGuardHome"
+        }
+        "pause-dns" {
+            $watchdog = Join-Path $FierSecDir "watchdog.ps1"
+            if (-not (Test-Path $watchdog)) { exit 5 }
+            $until = (Get-Date).AddMinutes($Minutes)
+            Set-Content (Join-Path $FierSecDir "paused-until.txt") $until.ToString("o", [Globalization.CultureInfo]::InvariantCulture)
+            & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $watchdog
+        }
+        "vpn-up" {
+            if (-not (Test-TunnelName $Tunnel)) { exit 4 }
+            if (-not (Test-Path $WireGuard)) { exit 2 }
+            $svc = Get-Service -Name "WireGuardTunnel`$$Tunnel" -ErrorAction SilentlyContinue
+            if (-not ($svc -and $svc.Status -eq "Running")) {
+                # Prefer the config setup-vpn.ps1 made; otherwise the encrypted
+                # copy the WireGuard app keeps. Both are in admin-only folders.
+                $conf = Join-Path $VpnDir "$Tunnel.conf"
+                if (-not (Test-Path -LiteralPath $conf)) { $conf = Join-Path $WgConfigs "$Tunnel.conf.dpapi" }
+                if (-not (Test-Path -LiteralPath $conf)) { exit 3 }
+                Invoke-WireGuard @("/installtunnelservice", "`"$conf`"")
+            }
+            Set-ManualVpn "on"
+        }
+        "vpn-down" {
+            if (-not (Test-TunnelName $Tunnel)) { exit 4 }
+            if (-not (Test-Path $WireGuard)) { exit 2 }
+            if (Get-Service -Name "WireGuardTunnel`$$Tunnel" -ErrorAction SilentlyContinue) {
+                Invoke-WireGuard @("/uninstalltunnelservice", $Tunnel)
+            }
+            Set-ManualVpn "off"
+        }
+    }
+    exit 0
+} catch {
+    exit 5
+}

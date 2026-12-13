@@ -1,0 +1,66 @@
+<#
+.SYNOPSIS
+  Installs the FierSec tray app for this PC: copies it to
+  Program Files\FierSec\Gui (only Administrators can change it there),
+  adds a Start menu shortcut, and starts it when you sign in.
+
+.EXAMPLE
+  # In PowerShell as Administrator, after install.ps1:
+  powershell -ExecutionPolicy Bypass -File .\install-gui.ps1
+  # Don't start it at sign-in:
+  powershell -ExecutionPolicy Bypass -File .\install-gui.ps1 -NoAutostart
+#>
+[CmdletBinding()]
+param([switch]$NoAutostart)
+
+$ErrorActionPreference = "Stop"
+function Say($msg) { Write-Host "[FierSec] $msg" -ForegroundColor Cyan }
+
+$principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    throw "Run this script in PowerShell as Administrator."
+}
+
+$Source  = Join-Path $PSScriptRoot "gui"
+$Target  = Join-Path $env:ProgramFiles "FierSec\Gui"
+$Name    = "FierSec Genesis.lnk"
+$Menu    = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\$Name"
+$Startup = Join-Path $env:ProgramData "Microsoft\Windows\Start Menu\Programs\StartUp\$Name"
+
+# Stop a running copy so its files can be replaced.
+Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
+    Where-Object { $_.CommandLine -like "*FierSec\Gui\FierSec.ps1*" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+
+Say "Copying the app to $Target"
+New-Item -ItemType Directory -Path $Target -Force | Out-Null
+Copy-Item (Join-Path $Source "*.ps1") $Target -Force
+# Only Administrators can change these files (fiersec-admin.ps1 runs with
+# Administrator rights). Your account may read and run them. install.ps1
+# locks the FierSec folder to Administrators, so allow reading this one.
+icacls $Target /grant "*S-1-5-32-545:(OI)(CI)RX" | Out-Null
+
+function New-Shortcut($path) {
+    $shell = New-Object -ComObject WScript.Shell
+    $lnk = $shell.CreateShortcut($path)
+    $lnk.TargetPath = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+    $lnk.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$Target\FierSec.ps1`""
+    $lnk.WorkingDirectory = $Target
+    $lnk.IconLocation = Join-Path $env:SystemRoot "System32\imageres.dll,-1028"
+    $lnk.Description = "FierSec Genesis: blocking and VPN status"
+    $lnk.WindowStyle = 7   # minimized, so no console window flashes up
+    $lnk.Save()
+}
+
+New-Shortcut $Menu
+Say "Added FierSec Genesis to the Start menu"
+if ($NoAutostart) {
+    Remove-Item $Startup -ErrorAction SilentlyContinue
+} else {
+    New-Shortcut $Startup
+    Say "FierSec Genesis will start when you sign in"
+}
+
+# Start it as your normal user (not as Administrator) through Explorer.
+Start-Process explorer.exe -ArgumentList "`"$Menu`""
+Say "Done. Look for the shield in the system tray (you may need to click the ^ arrow)."
