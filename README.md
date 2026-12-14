@@ -121,7 +121,7 @@ nothing), shows a clear warning page when FierSec blocks a dangerous site,
 and offers to check risky downloads with the file checker. Its popup shows
 FierSec's status and can pause blocking. It talks to the app without ever
 seeing the panel password. It's installed with the app; add it to your
-browser once with **Load unpacked**. See
+browser once from the tray menu's **Add the browser extension...**. See
 [docs/browser-extension.md](docs/browser-extension.md).
 
 ### Ask FierSec (optional add-on)
