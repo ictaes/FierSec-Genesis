@@ -36,7 +36,9 @@ Say "Copying the app to $Target"
 New-Item -ItemType Directory -Path $Target -Force | Out-Null
 Copy-Item (Join-Path $Source "*.ps1"), (Join-Path $Source "*.ico"), (Join-Path $Source "*.cmd"), (Join-Path $Source "*.json") $Target -Force
 # The browser extension. The installer ships it in gui\Extension; in a copy
-# of the repo it's the extension folder at the top.
+# of the repo it's the extension folder at the top. Browsers can't load it
+# from here (they need to write into its folder), so the app copies it to
+# each user's %LOCALAPPDATA%\FierSec\Extension (browser-extension.ps1).
 $ExtSource = Join-Path $Source "Extension"
 if (-not (Test-Path $ExtSource)) { $ExtSource = Join-Path $PSScriptRoot "..\extension" }
 $ExtTarget = Join-Path $Target "Extension"
@@ -48,14 +50,6 @@ if (Test-Path $ExtSource) {
 # Administrator rights). Your account may read and run them. install.ps1
 # locks the FierSec folder to Administrators, so allow reading this one.
 icacls $Target /grant "*S-1-5-32-545:(OI)(CI)RX" | Out-Null
-# Browsers write the extension's compiled blocking rules into its
-# _metadata folder when they load it, and refuse to load it if they can't.
-# That folder holds no code, so your account may write there.
-if (Test-Path $ExtTarget) {
-    $meta = Join-Path $ExtTarget "_metadata"
-    New-Item -ItemType Directory -Path $meta -Force | Out-Null
-    icacls $meta /grant "*S-1-5-32-545:(OI)(CI)M" | Out-Null
-}
 
 function New-Shortcut($path, [string]$extra = "") {
     $shell = New-Object -ComObject WScript.Shell
@@ -111,7 +105,7 @@ foreach ($browserKey in 'SOFTWARE\Google\Chrome\NativeMessagingHosts\com.fiersec
     $k.SetValue("", $hostManifest)
     $k.Close()
 }
-Say "Connected the FierSec browser extension (load it from $ExtTarget)"
+Say "Connected the FierSec browser extension (to add it: tray menu > Add the browser extension)"
 
 if ($NoAutostart) {
     Remove-Item $Startup -ErrorAction SilentlyContinue

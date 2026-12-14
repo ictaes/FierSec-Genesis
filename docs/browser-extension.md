@@ -42,26 +42,27 @@ FierSec app.
 
 ## Install
 
-The extension is installed with FierSec Genesis 0.1.22 and later, in
-`C:\Program Files\FierSec\Gui\Extension`. Browsers only install extensions
-from their stores by themselves, so add it once by hand:
+The extension comes with FierSec Genesis 0.1.22 and later. Browsers only
+install extensions from their stores by themselves, so add it once by hand.
 
-### Opera
+Browsers need to write into an unpacked extension's folder, so they can't
+load it from Program Files (Opera says "ads.json: Internal error while
+parsing rules"). The FierSec app keeps a copy for you in
+`%LOCALAPPDATA%\FierSec\Extension` (0.1.24 and later) and updates it each
+time the app starts.
 
-1. Go to `opera://extensions`.
-2. Turn on **Developer mode** (top right).
-3. Click **Load unpacked** and choose
-   `C:\Program Files\FierSec\Gui\Extension`.
-4. Click the puzzle icon in the toolbar and pin **FierSec Genesis**.
-5. Restart Opera once so it can reach the FierSec app.
+1. Right-click the FierSec shield in the tray and choose **Add the browser
+   extension...**. It opens the folder and puts its path on your clipboard.
+2. Go to `opera://extensions` (or `chrome://extensions`,
+   `edge://extensions`, `brave://extensions`).
+3. Turn on **Developer mode** (top right).
+4. Click **Load unpacked** and choose
+   `C:\Users\<you>\AppData\Local\FierSec\Extension` (paste the path).
+5. In Opera, click the puzzle icon in the toolbar and pin **FierSec Genesis**.
+6. Restart the browser once so it can reach the FierSec app.
 
-### Chrome, Edge and Brave
-
-The same steps, from `chrome://extensions`, `edge://extensions` or
-`brave://extensions`.
-
-Each FierSec update replaces the files in that folder. The browser picks
-them up when it restarts, or when you click the reload arrow on the
+When FierSec updates, the app updates that folder. The browser picks the
+changes up when it restarts, or when you click the reload arrow on the
 extension's card.
 
 The extension is also on each

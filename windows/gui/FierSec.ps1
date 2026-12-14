@@ -757,6 +757,7 @@ $miVpn    = $menu.Items.Add("Connect VPN")
 $miScan   = $menu.Items.Add("Quick scan with Defender")
 $miCheckup = $menu.Items.Add("Security checkup...")
 $miCheck  = $menu.Items.Add("Check a file...")
+$miExt    = $menu.Items.Add("Add the browser extension...")
 $miAttack = $menu.Items.Add("Liminary Attack Mode...")
 $miAttack.ForeColor = $Red
 [void]$menu.Items.Add("-")
@@ -1349,6 +1350,7 @@ function Show-Main {
 
 
 . (Join-Path $PSScriptRoot "split-dialog.ps1")   # Show-SplitRules
+. (Join-Path $PSScriptRoot "browser-extension.ps1")   # Sync-BrowserExtension, Show-BrowserExtensionHelp
 
 function Show-Settings {
     if ($script:InDialog) { return }
@@ -1435,6 +1437,7 @@ $btnAttack.Add_Click({ Show-AttackWindow })
 $miAttack.Add_Click({ Show-AttackWindow })
 $miDefCheck.Add_Click({ Open-FileCheck })
 $miCheck.Add_Click({ Open-FileCheck })
+$miExt.Add_Click({ Show-BrowserExtensionHelp })
 # Drop a file on the window to check it.
 $form.AllowDrop = $true
 $form.Add_DragEnter({
@@ -1518,6 +1521,7 @@ $showTimer.Interval = 300
 $showTimer.Add_Tick({ if (-not $script:InDialog -and $script:ShowSignal.WaitOne(0)) { Show-Main } })
 
 Update-AssistantEntry
+[void](Sync-BrowserExtension)
 if (-not $script:Settings.Password) { Show-Settings }
 if ($Background) { Refresh-All -WithStats } else { Show-Main }
 Start-FirewallMonitor
