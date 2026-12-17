@@ -609,7 +609,8 @@ $Pages = [ordered]@{}
 $PageDefs = @(
     @{ Key = "home";  Title = "Overview";        Glyph = [char]0xE80F; Sub = "" },
     @{ Key = "prot";  Title = "Protection";      Glyph = [char]0xEA18; Sub = "VPN and Microsoft Defender" },
-    @{ Key = "check"; Title = "Checkup & apps";  Glyph = [char]0xE9D9; Sub = "Security checkup, firewall and app alerts" }
+    @{ Key = "check"; Title = "Checkup & apps";  Glyph = [char]0xE9D9; Sub = "Security checkup, firewall and app alerts" },
+    @{ Key = "about"; Title = "About FierSec";   Glyph = [char]0xE946; Sub = "What FierSec is, your version, and credits" }
 )
 foreach ($d in $PageDefs) {
     $pg = New-Object System.Windows.Forms.Panel
@@ -622,6 +623,10 @@ foreach ($d in $PageDefs) {
     }
 }
 $PageTop = 76   # where content starts under a page title
+
+# About FierSec page (about-ui.ps1).
+. (Join-Path $PSScriptRoot "about-ui.ps1")
+Add-AboutPage $Pages.about
 
 # Move each control to its page, keeping its place within its section.
 $footer = @($lnkSettings, $lnkUpdate, $lblUpdated)
@@ -762,6 +767,7 @@ $miAttack = $menu.Items.Add("Liminary Attack Mode...")
 $miAttack.ForeColor = $Red
 [void]$menu.Items.Add("-")
 $miPanel  = $menu.Items.Add("Open AdGuard Home panel")
+$miAbout  = $menu.Items.Add("About FierSec")
 $miExit   = $menu.Items.Add("Exit")
 Add-FirewallMenu $menu $miScan
 $tray.ContextMenuStrip = $menu
@@ -1468,6 +1474,7 @@ $tray.Add_BalloonTipClicked({
 $miToggle.Add_Click({ Do-Toggle })
 $miVpn.Add_Click({ Do-Vpn })
 $miPanel.Add_Click({ Open-Panel })
+$miAbout.Add_Click({ Show-Page "about"; Show-Main })
 $miExit.Add_Click({
     $script:Exiting = $true
     try { Save-ReportTime } catch { }
@@ -1515,6 +1522,7 @@ $script:InDialog = $false
 $script:Exiting = $false
 $script:NotifyClick = ""
 try { Initialize-Report (Get-InstalledVersion) } catch { }
+try { Update-AboutPage } catch { }
 # Opens the window when the app is started again (see "One copy only").
 $showTimer = New-Object System.Windows.Forms.Timer
 $showTimer.Interval = 300

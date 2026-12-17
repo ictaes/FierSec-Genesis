@@ -71,6 +71,9 @@ you're protected, and brings everything together in one window:
   Defender, SmartScreen, encryption and risky settings, with one-click fixes
   for the safe ones.
 - **Weekly report:** blocking, Defender, VPN and fixes from the past week.
+- **About FierSec:** what the app does, the version you have, links to
+  this repo, release notes and issues, and the open source projects it's
+  built on. It's in the sidebar and the tray menu.
 - **Updates:** FierSec checks this repo's
   [Releases](https://github.com/ictaes/FierSec-Genesis/releases) every 12
   hours, verifies each download against its published SHA-256, and updates
