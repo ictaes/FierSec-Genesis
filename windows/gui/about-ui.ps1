@@ -12,6 +12,7 @@ $AboutFeatures = @(
     "Blocks ads, trackers, malware and phishing in every app, with AdGuard Home running on your PC.",
     "Encrypted DNS, so your internet provider and public Wi-Fi can't see or change your lookups.",
     "A WireGuard VPN for public Wi-Fi, with auto-connect, a kill switch and VPN rules.",
+    "Works alongside NordVPN if you use it, and keeps your ad blocking on while it's connected.",
     "Microsoft Defender at a glance: scans, definitions, threats and protection switches.",
     "A security checkup with one-click fixes, and a per-app firewall that asks about new apps.",
     "Check any file with Defender and VirusTotal from the right-click menu.",

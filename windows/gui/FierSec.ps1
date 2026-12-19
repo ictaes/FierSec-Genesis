@@ -3,7 +3,8 @@
   FierSec Genesis tray app. Shows whether ad and malware blocking is on,
   lets you turn it off or pause it, shows what was blocked, and connects or
   disconnects the WireGuard VPN. Also shows which apps are online and
-  blocks any of them with Windows Firewall (see firewall.ps1).
+  blocks any of them with Windows Firewall (see firewall.ps1). Spots the
+  NordVPN app and works alongside it (see nordvpn-ui.ps1).
 
   Runs as your normal user. Actions that need Administrator rights (VPN on
   or off, starting the blocking service, security checkup fixes) go through
@@ -70,11 +71,12 @@ $AssistantScript = Join-Path $env:ProgramFiles "FierSec\Assistant\AskFierSec.ps1
 
 # ---------- Settings (password encrypted for this Windows user with DPAPI) ----------
 function Load-Settings {
-    $s = [pscustomobject]@{ Panel = "http://127.0.0.1:3080"; User = "admin"; Password = ""; Tunnel = "FierSec" }
+    $s = [pscustomobject]@{ Panel = "http://127.0.0.1:3080"; User = "admin"; Password = ""; Tunnel = "FierSec"; Window = "Standard" }
     if (Test-Path $SettingsFile) {
         try {
             $saved = Get-Content $SettingsFile -Raw | ConvertFrom-Json
             foreach ($k in "Panel", "User", "Tunnel") { if ($saved.$k) { $s.$k = $saved.$k } }
+            if ($saved.Window -eq "Maximized") { $s.Window = "Maximized" }
             if ($saved.Password) {
                 $secure = ConvertTo-SecureString $saved.Password
                 $s.Password = [Runtime.InteropServices.Marshal]::PtrToStringBSTR(
@@ -89,7 +91,7 @@ function Save-Settings($s) {
     New-Item -ItemType Directory -Path $SettingsDir -Force | Out-Null
     $enc = ""
     if ($s.Password) { $enc = ConvertTo-SecureString $s.Password -AsPlainText -Force | ConvertFrom-SecureString }
-    [pscustomobject]@{ Panel = $s.Panel; User = $s.User; Password = $enc; Tunnel = $s.Tunnel } |
+    [pscustomobject]@{ Panel = $s.Panel; User = $s.User; Password = $enc; Tunnel = $s.Tunnel; Window = $s.Window } |
         ConvertTo-Json | Set-Content $SettingsFile
 }
 
@@ -415,7 +417,8 @@ $form.Text = $AppName
 $form.Icon = $Icons.unknown
 $form.Font = $font
 $form.FormBorderStyle = "FixedSingle"
-$form.MaximizeBox = $false
+# Two sizes: standard (above the tray) and maximized. See "Standard and maximized window".
+$form.MaximizeBox = $true
 $form.StartPosition = "Manual"
 $form.ClientSize = New-Object System.Drawing.Size $W, 604
 $form.BackColor = $C.Bg
@@ -609,6 +612,7 @@ $Pages = [ordered]@{}
 $PageDefs = @(
     @{ Key = "home";  Title = "Overview";        Glyph = [char]0xE80F; Sub = "" },
     @{ Key = "prot";  Title = "Protection";      Glyph = [char]0xEA18; Sub = "VPN and Microsoft Defender" },
+    @{ Key = "nord";  Title = "NordVPN";         Glyph = [char]0xE705; Sub = "Use your NordVPN with FierSec's ad blocking" },
     @{ Key = "check"; Title = "Checkup & apps";  Glyph = [char]0xE9D9; Sub = "Security checkup, firewall and app alerts" },
     @{ Key = "about"; Title = "About FierSec";   Glyph = [char]0xE946; Sub = "What FierSec is, your version, and credits" }
 )
@@ -627,6 +631,10 @@ $PageTop = 76   # where content starts under a page title
 # About FierSec page (about-ui.ps1).
 . (Join-Path $PSScriptRoot "about-ui.ps1")
 Add-AboutPage $Pages.about
+
+# NordVPN page (nordvpn-ui.ps1; uses the About page's text helpers).
+. (Join-Path $PSScriptRoot "nordvpn-ui.ps1")
+Add-NordPage $Pages.nord
 
 # Move each control to its page, keeping its place within its section.
 $footer = @($lnkSettings, $lnkUpdate, $lblUpdated)
@@ -704,7 +712,7 @@ foreach ($d in $PageDefs) {
 
 # Bottom of the sidebar, pinned so it stays visible on short screens.
 $sideFoot = New-Object System.Windows.Forms.Panel
-$sideFoot.Dock = "Bottom"; $sideFoot.Height = 132; $sideFoot.BackColor = $C.Side
+$sideFoot.Dock = "Bottom"; $sideFoot.Height = 156; $sideFoot.BackColor = $C.Side
 $side.Controls.Add($sideFoot)
 $form.Controls.Remove($btnAttack); $sideFoot.Controls.Add($btnAttack)
 $btnAttack.SetBounds(10, 0, $SideW - 20, 40)
@@ -712,7 +720,8 @@ $btnAttack.Font = $font
 foreach ($ctl in $footer) { $form.Controls.Remove($ctl); $sideFoot.Controls.Add($ctl) }
 $lnkSettings.SetBounds(12, 52, $SideW - 24, 20)
 $lnkUpdate.SetBounds(12, 74, $SideW - 24, 20)
-$lblUpdated.SetBounds(12, 100, $SideW - 24, 18)
+$lnkSize = Add-Link $sideFoot 12 96 ($SideW - 24) 20 "Maximize window"
+$lblUpdated.SetBounds(12, 124, $SideW - 24, 18)
 $lblUpdated.TextAlign = "MiddleLeft"
 
 $form.Controls.Add($content)
@@ -730,7 +739,103 @@ Show-Page "home"
 # Tall enough for the overview and the sidebar; pages scroll if needed.
 $homeBottom = 0
 foreach ($ctl in $Pages.home.Controls) { $homeBottom = [Math]::Max($homeBottom, $ctl.Bottom) }
-$form.ClientSize = New-Object System.Drawing.Size ($SideW + $W), ([Math]::Max($homeBottom, 66 + 40 * $PageDefs.Count + 140))
+$form.ClientSize = New-Object System.Drawing.Size ($SideW + $W), ([Math]::Max($homeBottom, 66 + 40 * $PageDefs.Count + 164))
+
+# ---------- Standard and maximized window ----------
+# The pages are laid out for the standard window. Maximized, the column of
+# cards gets wider (up to $MaxColW) and sits in the middle, and everything
+# in it keeps its place: wide things stretch, things on the right stay on
+# the right, and rows of equal buttons or numbers share the width evenly.
+# Positions are saved once the window has been shown at its standard size
+# (so after Windows has scaled it for the screen), see Save-Layout.
+$MaxColW = 860
+$script:LayoutInfo = $null      # control -> how it moves
+$script:LayoutParentW = @{}     # panel -> its standard width
+
+function Save-LayoutOf($parent, [int]$pw) {
+    $script:LayoutParentW[$parent] = $pw
+    $kids = @($parent.Controls)
+    # Rows: three or more siblings of the same kind, size and height.
+    foreach ($g in ($kids | Group-Object { "$($_.GetType().Name)|$($_.Top)|$($_.Width)|$($_.Height)" } | Where-Object { $_.Count -ge 3 })) {
+        $row = @($g.Group | Sort-Object Left)
+        for ($i = 0; $i -lt $row.Count; $i++) { $script:LayoutInfo[$row[$i]] = @{ Mode = "row"; L = $row[$i].Left; W = $row[$i].Width; Row = $row; Index = $i } }
+    }
+    foreach ($k in $kids) {
+        if (-not $script:LayoutInfo.ContainsKey($k)) {
+            $mode = if ($k.Width -ge 0.45 * $pw) { "stretch" } elseif ($k.Left + $k.Width / 2 -gt $pw / 2) { "right" } else { "left" }
+            $script:LayoutInfo[$k] = @{ Mode = $mode; L = $k.Left; W = $k.Width }
+        }
+        if ($k -is [System.Windows.Forms.Panel] -and $k.Controls.Count) { Save-LayoutOf $k $k.Width }
+    }
+}
+
+function Set-LayoutOf($parent, [int]$pw, [int]$dx) {
+    if (-not $script:LayoutParentW.ContainsKey($parent)) { return }
+    $grow = $pw - $script:LayoutParentW[$parent]
+    foreach ($k in @($parent.Controls)) {
+        $i = $script:LayoutInfo[$k]
+        if (-not $i) { continue }   # added later: leave it be
+        $l = $i.L; $w = $i.W
+        switch ($i.Mode) {
+            "right"   { $l = $i.L + $grow }
+            "stretch" { $w = $i.W + $grow }
+            "row" {
+                $first = $script:LayoutInfo[$i.Row[0]]; $last = $script:LayoutInfo[$i.Row[-1]]; $n = $i.Row.Count
+                $gap = (($last.L - $first.L) - ($n - 1) * $first.W) / ($n - 1)
+                $span = $last.L + $last.W - $first.L + $grow
+                $w = [int](($span - $gap * ($n - 1)) / $n)
+                $l = [int]($first.L + $i.Index * ($w + $gap))
+            }
+        }
+        $k.SetBounds($l + $dx, $k.Top, [Math]::Max(1, $w), $k.Height)
+        if ($script:LayoutParentW.ContainsKey($k)) { Set-LayoutOf $k $k.Width 0 }
+    }
+}
+
+function Save-Layout {
+    if ($script:LayoutInfo) { return }
+    $script:LayoutInfo = @{}
+    foreach ($pg in $Pages.Values) { Save-LayoutOf $pg $content.ClientSize.Width }
+    $script:LayoutStdW = $content.ClientSize.Width
+    $script:LayoutScale = [Math]::Max(1.0, $form.CurrentAutoScaleDimensions.Width / 96.0)
+}
+
+function Update-Layout {
+    if (-not $script:LayoutInfo -or $form.WindowState -eq "Minimized") { return }
+    $pw = $script:LayoutStdW; $dx = 0
+    if ($form.WindowState -eq "Maximized") {
+        $avail = $content.ClientSize.Width - [System.Windows.Forms.SystemInformation]::VerticalScrollBarWidth
+        $pw = [int][Math]::Min($avail, ($MaxColW + 2 * $M) * $script:LayoutScale)
+        $pw = [Math]::Max($pw, $script:LayoutStdW)
+        $dx = [int][Math]::Max(0, ($avail - $pw) / 2)
+    }
+    $content.SuspendLayout()
+    foreach ($pg in $Pages.Values) { Set-LayoutOf $pg $pw $dx }
+    $content.ResumeLayout()
+    foreach ($pg in $Pages.Values) { $pg.Invalidate($true) }
+}
+
+# The sidebar link and the title bar's maximize button do the same thing;
+# the choice is remembered for next time.
+function Switch-WindowSize {
+    $form.WindowState = if ($form.WindowState -eq "Maximized") { "Normal" } else { "Maximized" }
+}
+$script:LastWindowState = "Normal"
+$form.Add_Resize({
+    $ws = [string]$form.WindowState
+    if ($ws -eq "Minimized") { return }
+    $lnkSize.Text = if ($ws -eq "Maximized") { "Standard size" } else { "Maximize window" }
+    if ($ws -ne $script:LastWindowState) {
+        $script:LastWindowState = $ws
+        $want = if ($ws -eq "Maximized") { "Maximized" } else { "Standard" }
+        if ($script:Settings.Window -ne $want -and $script:LayoutInfo) {
+            $script:Settings.Window = $want
+            try { Save-Settings $script:Settings } catch { }
+        }
+    }
+    Update-Layout
+})
+$lnkSize.Add_LinkClicked({ Switch-WindowSize })
 
 # ---------- Tray ----------
 $tray = New-Object System.Windows.Forms.NotifyIcon
@@ -773,7 +878,8 @@ Add-FirewallMenu $menu $miScan
 $tray.ContextMenuStrip = $menu
 
 # ---------- State ----------
-$script:State = @{ agh = "unknown"; protection = $null; dnsRouted = $true; pausedMs = 0; vpn = "unknown"; lastAgh = $null; lastVpn = $null; settingsAsked = $false }
+$script:State = @{ agh = "unknown"; protection = $null; dnsRouted = $true; pausedMs = 0; vpn = "unknown"; lastAgh = $null; lastVpn = $null; settingsAsked = $false
+                   nord = "unknown"; nordDnsOk = $true; nordInfo = $null; lastNord = $null; nordDnsWarned = $false }
 
 function Get-VpnState {
     $svc = Get-Service -Name "WireGuardTunnel`$$($script:Settings.Tunnel)" -ErrorAction SilentlyContinue
@@ -788,9 +894,10 @@ function Get-VpnState {
 
 # True when every connected network adapter sends DNS to FierSec. It isn't
 # during a Wi-Fi login pause, or if the watchdog fell back to normal DNS.
-function Test-DnsRouted {
+# $nics: the adapters that are up. NordVPN's is checked on its own (Get-NordState).
+function Test-DnsRouted($nics) {
     try {
-        foreach ($nic in Get-NetAdapter | Where-Object { $_.Status -eq "Up" -and $_.InterfaceDescription -notmatch "WireGuard|Wintun" }) {
+        foreach ($nic in @($nics) | Where-Object { $_.InterfaceDescription -notmatch "WireGuard|Wintun" -and -not (Test-NordAdapter $_) }) {
             $servers = @((Get-DnsClientServerAddress -InterfaceIndex $nic.ifIndex).ServerAddresses)
             if ($servers -notcontains "127.0.0.1") { return $false }
         }
@@ -850,6 +957,13 @@ function Update-Ui {
         }
     }
 
+    # NordVPN on its own DNS: the blocker is on but skipped.
+    if ($look -eq "on" -and $st.nord -eq "on" -and -not $st.nordDnsOk) {
+        $look = "paused"; $title = "NordVPN skips blocking"
+        $detail = "Nord is using its own DNS. Open the NordVPN page to fix it."
+        $tip = "FierSec: NordVPN is skipping blocking"; $short = "NordVPN is skipping blocking"
+    }
+
     # Liminary Attack Mode outranks everything else in the banner and tray.
     $atk = Get-AttackLook
     if ($atk) { $look = "attack"; $title = $atk.Title; $detail = $atk.Detail; $tip = $atk.Tip; $short = $atk.Short }
@@ -878,13 +992,19 @@ function Update-Ui {
         "disconnecting" { $vText = "VPN disconnecting..."; $dot = $Amber; $vBtn = "Connect" }
         default         { $vText = "VPN off";           $dot = $Grey;  $vBtn = "Connect" }
     }
+    $lblTunnel.Text = "Tunnel: $($script:Settings.Tunnel)"
+    # NordVPN connected instead: FierSec's own VPN waits (vpn-auto.ps1).
+    $nordOn = $st.nord -eq "on" -and $st.vpn -notin "on", "connecting"
+    if ($nordOn) { $vText = "Protected by NordVPN"; $dot = $Green; $lblTunnel.Text = "FierSec VPN on standby" }
     $lblVpn.Text = $vText
     $dotVpn.Tag = $dot; $dotVpn.Invalidate()
-    $lblTunnel.Text = "Tunnel: $($script:Settings.Tunnel)"
     $btnVpn.Text = $vBtn
     Set-ButtonStyle $btnVpn ($vBtn -eq "Connect") $Blue
     $miVpn.Text = if ($vBtn -eq "Disconnect") { "Disconnect VPN" } else { "Connect VPN" }
-    if ($st.vpn -eq "on") { $tip += ", VPN on"; $short += "  $([char]0x00B7)  VPN on" } else { $short += "  $([char]0x00B7)  VPN off" }
+    if ($st.vpn -eq "on") { $tip += ", VPN on"; $short += "  $([char]0x00B7)  VPN on" }
+    elseif ($nordOn) { $tip += ", NordVPN on"; $short += "  $([char]0x00B7)  NordVPN on" }
+    else { $short += "  $([char]0x00B7)  VPN off" }
+    try { Update-NordPage } catch { }
 
     $miStatus.Text = $short
     $form.Icon = $Icons[$look]
@@ -950,7 +1070,12 @@ function Refresh-All([switch]$WithStats) {
         $st.agh = Get-AghError $_
     }
     $st.vpn = Get-VpnState
-    $st.dnsRouted = Test-DnsRouted
+    $nics = @()
+    try { $nics = @(Get-NetAdapter -ErrorAction Stop | Where-Object { $_.Status -eq "Up" }) } catch { }
+    $st.dnsRouted = Test-DnsRouted $nics
+    $st.nordInfo = Get-NordState $nics
+    $st.nord = if ($st.nordInfo.Connected) { "on" } elseif ($st.nordInfo.Installed) { "off" } else { "none" }
+    $st.nordDnsOk = $st.nordInfo.DnsOk
 
     # Warn once when protection drops without the user asking for it.
     $now = if ($st.agh -eq "ok") { if ($st.protection) { "on" } else { "off" } } else { $st.agh }
@@ -965,8 +1090,21 @@ function Refresh-All([switch]$WithStats) {
         Add-ReportEvent "vpn-drop" "The VPN disconnected"
     }
     if ($st.lastVpn -and $st.lastVpn -ne "on" -and $st.vpn -eq "on") { Add-ReportEvent "vpn-connect" "VPN connected" }
+    if ($st.lastNord -and $st.lastNord -ne "on" -and $st.nord -eq "on") { Add-ReportEvent "nord-connect" "NordVPN connected" }
+    # Nord on its own DNS skips the blocker. The watchdog usually fixes that
+    # within 2 minutes, so only say something if it lasts.
+    if ($st.nord -eq "on" -and -not $st.nordDnsOk -and $st.agh -eq "ok" -and $st.protection) {
+        if (-not $script:NordDnsBadSince) { $script:NordDnsBadSince = Get-Date }
+        if (-not $st.nordDnsWarned -and ((Get-Date) - $script:NordDnsBadSince).TotalMinutes -ge 3) {
+            $st.nordDnsWarned = $true
+            Notify "NordVPN is using its own DNS, so ads aren't blocked. Click to fix it." "Warning" "nordvpn"
+        }
+    } else {
+        $script:NordDnsBadSince = $null
+        if ($st.nord -ne "on") { $st.nordDnsWarned = $false }
+    }
     Update-ReportTime $st
-    $st.lastAgh = $now; $st.lastVpn = $st.vpn
+    $st.lastAgh = $now; $st.lastVpn = $st.vpn; $st.lastNord = $st.nord
 
     if ($st.agh -eq "auth" -and -not $st.settingsAsked) {
         $st.settingsAsked = $true
@@ -1230,6 +1368,7 @@ function Set-DefenderSwitch([string]$name, [bool]$on) {
 
 # ---------- Weekly report (report.ps1) ----------
 . (Join-Path $PSScriptRoot "report.ps1")
+Register-NordReport   # nordvpn-ui.ps1
 
 # ---------- Blocklists (blocklists-ui.ps1; facts from blocklists.ps1) ----------
 . (Join-Path $PSScriptRoot "blocklists-ui.ps1")
@@ -1279,6 +1418,12 @@ function Do-Toggle {
 function Do-Vpn {
     $tunnel = $script:Settings.Tunnel
     $up = $script:State.vpn -notin "on", "connecting"
+    if ($up -and $script:State.nord -eq "on") {
+        $r = [System.Windows.Forms.MessageBox]::Show(
+            "NordVPN is already connected, so you're protected.`n`nConnecting FierSec's VPN as well makes the two fight over your connection, and either may stop working. Connect anyway?",
+            $AppName, "YesNo", "Warning", "Button2")
+        if ($r -ne "Yes") { return }
+    }
     if (-not $up) {
         $r = [System.Windows.Forms.MessageBox]::Show(
             "Disconnect the VPN?`n`nOn public Wi-Fi, others on that network can then see which sites you visit. If auto-connect is set up, it stays off until you join a different network.",
@@ -1344,11 +1489,21 @@ function Open-FileCheck([string]$path = "") {
 # Open just above the system tray, like other tray apps.
 function Show-Main {
     $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
-    # On short screens, fit the window and let it scroll.
-    if ($form.Height -gt $area.Height - 24) { $form.Height = $area.Height - 24 }
-    $form.Location = New-Object System.Drawing.Point ($area.Right - $form.Width - 12), ($area.Bottom - $form.Height - 12)
+    if ($form.WindowState -ne "Maximized") {
+        # On short screens, fit the window and let it scroll.
+        if ($form.Height -gt $area.Height - 24) { $form.Height = $area.Height - 24 }
+        $form.Location = New-Object System.Drawing.Point ($area.Right - $form.Width - 12), ($area.Bottom - $form.Height - 12)
+    }
+    $first = -not $script:LayoutInfo
     $form.Show()
-    $form.WindowState = "Normal"
+    if ($first) {
+        # Shown at standard size once, so positions are saved after scaling.
+        $form.WindowState = "Normal"
+        Save-Layout
+        $form.WindowState = if ($script:Settings.Window -eq "Maximized") { "Maximized" } else { "Normal" }
+    } elseif ($form.WindowState -eq "Minimized") {
+        $form.WindowState = if ($script:Settings.Window -eq "Maximized") { "Maximized" } else { "Normal" }
+    }
     $form.Activate()
     Update-AssistantEntry
     Refresh-All -WithStats
@@ -1469,6 +1624,7 @@ $lnkReport.Add_LinkClicked({ Show-ReportWindow })
 $tray.Add_BalloonTipClicked({
     if ($script:NotifyClick -eq "report") { Show-ReportWindow -Latest }
     elseif ($script:NotifyClick -eq "blocklists") { Show-Blocklists }
+    elseif ($script:NotifyClick -eq "nordvpn") { Show-Page "nord"; Show-Main }
     else { Show-Main }
 })
 $miToggle.Add_Click({ Do-Toggle })

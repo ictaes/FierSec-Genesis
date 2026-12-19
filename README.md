@@ -53,6 +53,24 @@ The VPN needs a WireGuard server to connect to. This repo includes one you
 can run at home (see [Optional VPN server](#optional-vpn-server)), or you
 can import a tunnel from any WireGuard provider.
 
+### Works with NordVPN
+
+Already pay for NordVPN? FierSec spots when the NordVPN app is connected
+(NordLynx or OpenVPN) and works alongside it, on its own NordVPN page:
+
+- Shows "Protected by NordVPN" on the Protection page, in the tray and in
+  the weekly report.
+- Keeps its own VPN, auto-connect and kill switch out of the way while Nord
+  is connected, so the two don't fight. Turning FierSec's VPN on by hand
+  still works, after a warning.
+- Keeps ads blocked: Nord's app gives its connection Nord's own DNS, which
+  skips the blocker. FierSec points it back at the local blocker (a "Fix
+  now" button, and automatically within a couple of minutes), warns you if
+  it can't, and walks you through setting Nord's Custom DNS.
+
+FierSec only looks at which network adapters are connected. It never signs
+in to Nord. Not affiliated with Nord Security.
+
 ### The FierSec app
 
 A tray app (the shield next to the clock) that shows at a glance whether
@@ -71,6 +89,8 @@ you're protected, and brings everything together in one window:
   Defender, SmartScreen, encryption and risky settings, with one-click fixes
   for the safe ones.
 - **Weekly report:** blocking, Defender, VPN and fixes from the past week.
+- **Standard or maximized:** maximize the window from the sidebar or the
+  title bar for more room; FierSec remembers which you used.
 - **About FierSec:** what the app does, the version you have, links to
   this repo, release notes and issues, and the open source projects it's
   built on. It's in the sidebar and the tray menu.
@@ -172,7 +192,8 @@ your DNS, browser and firewall settings back and removes AdGuard Home.
 
 The core blocking, app and installer run on Windows. Several newer
 features (the per-app firewall, security checkup, split tunneling and
-Liminary Attack Mode, the browser extension's link to the app) have been checked for correctness but haven't been
+Liminary Attack Mode, the browser extension's link to the app, NordVPN
+support and the maximized window) have been checked for correctness but haven't been
 tested on many real Windows setups yet. Please
 [open an issue](https://github.com/ictaes/FierSec-Genesis/issues) if
 something doesn't work.

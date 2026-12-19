@@ -25,6 +25,11 @@
                        on or off: -Value on | off. "on" builds its file
                        right away (blocklists.ps1 -Force); exit 5 if that
                        fails. The tray app then adds it to AdGuard Home.
+    nord-dns           Point the NordVPN app's tunnel adapter (NordLynx or
+                       OpenVPN) at FierSec's DNS, so ads stay blocked while
+                       Nord is connected. The watchdog does the same every
+                       few minutes. Exit 6 Nord isn't connected, 7 the
+                       blocking service isn't running (DNS left alone).
 
   Liminary Attack Mode (attack-admin.ps1 has the details):
     attack-on          Cut this PC off the network (except Defender), turn
@@ -57,7 +62,7 @@
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet("vpn-up", "vpn-down", "pause-dns", "start-adguard", "defender-set", "split-set", "app-block", "app-unblock", "app-unblock-all", "firewall-on", "oisd-set",
+    [Parameter(Mandatory)][ValidateSet("vpn-up", "vpn-down", "pause-dns", "start-adguard", "defender-set", "split-set", "app-block", "app-unblock", "app-unblock-all", "firewall-on", "oisd-set", "nord-dns",
         "attack-on", "attack-off", "attack-reapply", "attack-offline-scan", "attack-kill", "attack-quarantine",
         "attack-unquarantine", "attack-qdelete", "attack-startup-off", "attack-startup-on", "attack-fix")][string]$Action,
     [string]$Tunnel = "FierSec",
@@ -92,7 +97,8 @@ function Test-TunnelName($name) {
 # tell when the network changed.
 function Get-NetworkKey {
     $names = foreach ($p in Get-NetConnectionProfile -ErrorAction SilentlyContinue) {
-        if ($p.InterfaceAlias -ne "FierSec") { $p.Name }
+        # NordVPN's tunnel isn't a network you join, so it doesn't count.
+        if ($p.InterfaceAlias -ne "FierSec" -and $p.InterfaceAlias -notmatch "NordLynx|NordVPN") { $p.Name }
     }
     return (@($names) | Sort-Object) -join "|"
 }
@@ -234,6 +240,14 @@ try {
                 # Only once AdGuard Home no longer uses it.
                 Remove-Item -LiteralPath $st.oisd.path -Force -ErrorAction SilentlyContinue
             }
+        }
+        "nord-dns" {
+            $nics = @(Get-NetAdapter | Where-Object { $_.Status -eq "Up" -and "$($_.Name) $($_.InterfaceDescription)" -match "NordLynx|NordVPN" })
+            if (-not $nics.Count) { exit 6 }
+            $svc = Get-Service -Name "AdGuardHome" -ErrorAction SilentlyContinue
+            if (-not $svc -or $svc.Status -ne "Running") { exit 7 }
+            foreach ($nic in $nics) { Set-DnsClientServerAddress -InterfaceIndex $nic.ifIndex -ServerAddresses @("127.0.0.1", "::1") }
+            Clear-DnsClientCache
         }
         "start-adguard" {
             Start-Service -Name "AdGuardHome"
