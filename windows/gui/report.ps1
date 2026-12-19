@@ -93,7 +93,7 @@ function Get-ReportHour([datetime]$t) {
 }
 
 # ---------- Recording ----------
-# kind: "fixed", "problem", "info", "vpn-connect", "vpn-drop", "scan".
+# kind: "fixed", "problem", "info", "vpn-connect", "vpn-drop", "nord-connect", "scan".
 function Add-ReportEvent([string]$kind, [string]$text) {
     $d = Get-ReportData
     [void]$d.events.Add(@{ at = (Get-Date).ToString("o"); kind = $kind; text = $text })
@@ -103,7 +103,7 @@ function Add-ReportEvent([string]$kind, [string]$text) {
 function Register-ReportSection([scriptblock]$block) { [void]$script:ReportSections.Add($block) }
 
 # Called on every status check (every few seconds) with the app's state.
-# Counts how long the app ran, the VPN was on, and blocking wasn't working.
+# Counts how long the app ran, the VPN (or NordVPN) was on, and blocking wasn't working.
 function Update-ReportTime($st) {
     $now = Get-Date
     $last = $script:ReportLastTick
@@ -112,11 +112,12 @@ function Update-ReportTime($st) {
     $dt = ($now - $last).TotalSeconds
     if ($dt -le 0 -or $dt -gt 30) { return }   # asleep or busy: don't guess
     $h = "$(Get-ReportHour $now)"
-    if (-not $script:ReportPending.ContainsKey($h)) { $script:ReportPending[$h] = @{ seen = 0.0; vpn = 0.0; off = 0.0 } }
+    if (-not $script:ReportPending.ContainsKey($h)) { $script:ReportPending[$h] = @{ seen = 0.0; vpn = 0.0; off = 0.0; nord = 0.0 } }
     $p = $script:ReportPending[$h]
     $p.seen += $dt
     if ($st.vpn -eq "on") { $p.vpn += $dt }
-    $working = $st.agh -eq "ok" -and $st.protection -and $st.dnsRouted
+    if ($st.nord -eq "on") { $p.nord += $dt }   # NordVPN connected (nordvpn-ui.ps1)
+    $working = $st.agh -eq "ok" -and $st.protection -and $st.dnsRouted -and $st.nordDnsOk -ne $false
     if ($st.agh -ne "auth" -and $st.agh -ne "unknown" -and -not $working) { $p.off += $dt }
 }
 
@@ -125,7 +126,7 @@ function Save-ReportTime {
     foreach ($h in @($script:ReportPending.Keys)) {
         if (-not $d.hours.ContainsKey($h)) { $d.hours[$h] = @{} }
         $b = $d.hours[$h]
-        foreach ($k in "seen", "vpn", "off") {
+        foreach ($k in "seen", "vpn", "off", "nord") {
             $b[$k] = [double]$(if ($b[$k]) { $b[$k] } else { 0 }) + [double]$script:ReportPending[$h][$k]
         }
     }
